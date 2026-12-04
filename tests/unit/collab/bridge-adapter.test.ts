@@ -26,11 +26,18 @@ async function fixture() {
     ],
   });
   await hub.initialize();
-  const server = new CollaborationHubServer(hub, { host: '127.0.0.1', port: 0, token: 'test' });
+  const server = new CollaborationHubServer(hub, {
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test',
+    agentTokens: { world: 'world-test', chariot: 'chariot-test' },
+  });
   openServers.push(server);
   const address = await server.listen();
   const client = new CollaborationClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: 'test' });
-  return { hub, client };
+  const agentClient = (agentId: string) =>
+    new CollaborationClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: `${agentId}-test` });
+  return { hub, client, agentClient };
 }
 
 function message(input: {
@@ -313,6 +320,27 @@ describe('BridgeCollaborationAdapter', () => {
     expect(hub.getTask(next.taskId!)?.address.threadId).toBe('_chat');
     const other = await receiver.intake({ ...first, chatId: 'other-group', messageId: 'other', mentionedBot: true, content: '另一个任务' });
     expect(JSON.stringify(hub.getContext(other.taskId!, 'chariot'))).not.toContain('必须交付三页');
+  });
+
+  it('records another bot’s mention before the addressed worker routes it', async () => {
+    const { hub, agentClient } = await fixture();
+    const roster = [{ id: 'world', displayName: 'World' }, { id: 'chariot', displayName: 'Chariot' }];
+    const observer = new BridgeCollaborationAdapter(agentClient('world'), 'world', 'tenant', 'distributed', undefined, roster);
+    const receiver = new BridgeCollaborationAdapter(agentClient('chariot'), 'chariot', 'tenant', 'distributed', undefined, roster);
+    const observed = message({
+      id: 'chariot-only', senderType: 'user', senderId: 'user', content: 'Implement the plan',
+      mentions: [{ name: 'Chariot' }],
+    });
+
+    const passive = await observer.intake({ ...observed, mentionedBot: false }, { observeOnly: true });
+    expect(passive).toMatchObject({ managed: true, respond: false });
+    expect(hub.listDispatches('world')).toHaveLength(0);
+    expect(hub.listDispatches('chariot')).toHaveLength(0);
+
+    const addressed = await receiver.intake(observed);
+    expect(addressed).toMatchObject({ managed: true, respond: true, taskId: passive.taskId });
+    expect(hub.listDispatches('chariot')).toHaveLength(1);
+    expect(hub.getTask(addressed.taskId!)?.ownerAgentId).toBe('chariot');
   });
 
   it('lets the silent coordinator be the only event writer', async () => {

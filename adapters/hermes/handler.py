@@ -330,7 +330,7 @@ def _submit_inbound(context: dict[str, Any], task_id: str, agent_id: str) -> dic
             "id": str(context.get("user_id") or "unknown"),
         },
         "content": message[:100_000],
-        "targetAgentIds": _observed_human_targets(context, agent_id),
+        "targetAgentIds": _observed_human_targets(context, agent_id) if context.get("mentioned_bot") else [],
     })
     if not bool(context.get("mentioned_bot")):
         return None
