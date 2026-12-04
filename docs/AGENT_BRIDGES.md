@@ -144,7 +144,8 @@ model data directory, bot app, profile and workspace for each bot.
 
 Add a Pilot entry with stable ID `magician`, display name `Magician` and launch
 arguments `run --profile magician --agent minimax-code`. In `role: all`,
-restart the central Hub to load the roster, then start Magician. To run on a
+restart the central Hub to load the roster, then start Magician. Restart the
+other affected local Bridges when idle so they load the same roster. To run on a
 second PC, register Magician on the central Pilot with `runOnThisNode: false`,
 export its own Hub credential, then configure it on the second PC with
 `role: worker`. The Worker uses the central Hub URL and tenant key from that

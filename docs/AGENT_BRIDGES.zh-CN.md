@@ -119,7 +119,8 @@ node .\dist\cli.js profile create magician --agent minimax-code --workspace C:\w
 
 在 Pilot 中添加 ID 为 `magician`、显示名为 `Magician` 的条目，启动参数为
 `run --profile magician --agent minimax-code`。单机 `role: all` 时，重启中央 Hub
-加载名单后再启动 Magician。部署到第二台电脑时，在中央 Pilot 将 Magician 登记为
+加载名单后再启动 Magician。等其他受影响的本机 Bridge 空闲后逐个重启，让它们读取
+同一份名单。部署到第二台电脑时，在中央 Pilot 将 Magician 登记为
 `runOnThisNode: false`，导出它的独立 Hub 凭据，再到第二台配置 `role: worker`。
 Worker 使用导出的中央 Hub 地址和租户键，并启动本机 Bridge。在执行电脑上单独安装、
 登录 MiniMax Code，并把 Magician 飞书应用绑定到本机的加密 profile。同一飞书应用
