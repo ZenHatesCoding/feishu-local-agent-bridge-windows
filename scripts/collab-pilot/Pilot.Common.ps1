@@ -3,10 +3,6 @@ $httpClientType = 'System.Net.Http.HttpClient' -as [type]
 if (!$httpClientType) { Add-Type -AssemblyName System.Net.Http }
 $script:CollabStateDir = Join-Path $script:CollabRepoRoot '.runtime'
 $script:CollabLogDir = Join-Path $script:CollabStateDir 'logs'
-$script:CollabTokenFile = Join-Path $script:CollabStateDir 'hub-token.txt'
-$script:CollabAgentTokenFile = Join-Path $script:CollabStateDir 'agent-tokens.json'
-$script:CollabTenantFile = Join-Path $script:CollabStateDir 'tenant-key.txt'
-$script:CollabConfigFile = Join-Path $script:CollabStateDir 'hub-config.json'
 $script:CollabPidFile = Join-Path $script:CollabStateDir 'pids.json'
 $script:CollabManifestFile = if ($env:LARK_COLLAB_PILOT_CONFIG) { [IO.Path]::GetFullPath($env:LARK_COLLAB_PILOT_CONFIG) } else { Join-Path $script:CollabStateDir 'pilot.local.json' }
 
@@ -29,18 +25,11 @@ function Get-CollabPilotConfig {
   }
   $config = Get-Content -LiteralPath $script:CollabManifestFile -Raw | ConvertFrom-Json
   if ([int]$config.schemaVersion -ne 2) { throw 'Unsupported pilot config schemaVersion.' }
+  if ($config.role -and $config.role -ne 'worker') {
+    throw "The Worker distribution requires a worker manifest. Use the central Hub distribution for role '$($config.role)'."
+  }
   return $config
 }
-
-function Get-CollabRole {
-  $role = [string](Get-CollabPilotConfig).role
-  if (!$role) { return 'all' }
-  if ($role -notin @('all', 'hub', 'worker')) { throw "Unsupported pilot role '$role'. Use all, hub, or worker." }
-  return $role
-}
-
-function Test-CollabRunsHub { return (Get-CollabRole) -in @('all', 'hub') }
-function Test-CollabRunsAgents { return (Get-CollabRole) -in @('all', 'worker') }
 
 function Get-CollabAgents([switch]$IncludeDisabled) {
   $agents = @((Get-CollabPilotConfig).agents)
@@ -49,19 +38,12 @@ function Get-CollabAgents([switch]$IncludeDisabled) {
 }
 
 function Get-CollabLocalAgents {
-  if (!(Test-CollabRunsAgents)) { return @() }
   return @(Get-CollabAgents | Where-Object { $null -eq $_.runOnThisNode -or $_.runOnThisNode })
 }
 
 function Get-CollabAgent([string]$Agent) {
   $match = @(Get-CollabLocalAgents | Where-Object { $_.id -eq $Agent })
   if ($match.Count -ne 1) { throw "Unknown, disabled, or non-local agent '$Agent'. Check $script:CollabManifestFile." }
-  return $match[0]
-}
-
-function Get-CollabRegisteredAgent([string]$Agent) {
-  $match = @(Get-CollabAgents | Where-Object { $_.id -eq $Agent })
-  if ($match.Count -ne 1) { throw "Unknown or disabled agent '$Agent'. Check $script:CollabManifestFile." }
   return $match[0]
 }
 
@@ -135,80 +117,20 @@ function Invoke-CollabCommand([object]$Command, [string]$Description) {
   }
 }
 
-# Windows PowerShell 5.1 - the interpreter the scheduled tasks launch - has neither
-# [Security.Cryptography.RandomNumberGenerator]::GetBytes(int) (added in .NET Core 3.0)
-# nor [Convert]::ToHexString (added in .NET 5), so generating hub state with those two
-# APIs throws before hub-token.txt / agent-tokens.json / hub-config.json are written.
-# Stay on APIs that exist in both 5.1 and 7.
-function New-CollabHexSecret([int]$ByteCount = 32) {
-  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-  try {
-    $bytes = New-Object byte[] $ByteCount
-    $rng.GetBytes($bytes)
-    return [BitConverter]::ToString($bytes).Replace('-', '')
-  } finally {
-    if ($rng -is [IDisposable]) { $rng.Dispose() }
-  }
-}
-
 function Initialize-CollabRuntimeState {
-  $pilot = Get-CollabPilotConfig
   New-Item -ItemType Directory -Force -Path $script:CollabStateDir, $script:CollabLogDir | Out-Null
-  if (!(Test-CollabRunsHub)) { return }
-  if (!(Test-Path -LiteralPath $script:CollabTokenFile)) {
-    [IO.File]::WriteAllText($script:CollabTokenFile, (New-CollabHexSecret))
-  }
-  if (!(Test-Path -LiteralPath $script:CollabTenantFile)) {
-    $tenantKey = if ($pilot.hub.tenantKey) { [string]$pilot.hub.tenantKey } else { [guid]::NewGuid().ToString('N') }
-    [IO.File]::WriteAllText($script:CollabTenantFile, $tenantKey)
-  }
-  $listenHost = if ($pilot.hub.bindHost) { [string]$pilot.hub.bindHost } elseif ($pilot.hub.host) { [string]$pilot.hub.host } else { '127.0.0.1' }
-  $listenPort = if ($pilot.hub.port) { [int]$pilot.hub.port } else { 17321 }
-  $hubAgents = @(Get-CollabAgents | ForEach-Object { [ordered]@{ id = $_.id; displayName = $_.displayName; aliases = @($_.aliases) } })
-  if ($hubAgents.Count -eq 0) { throw 'Pilot config has no enabled agents.' }
-  $savedAgentTokens = [ordered]@{}
-  if (Test-Path -LiteralPath $script:CollabAgentTokenFile) {
-    $saved = Get-Content -LiteralPath $script:CollabAgentTokenFile -Raw | ConvertFrom-Json
-    foreach ($property in $saved.PSObject.Properties) { $savedAgentTokens[$property.Name] = [string]$property.Value }
-  }
-  foreach ($agent in $hubAgents) {
-    if (!$savedAgentTokens[$agent.id]) {
-      $savedAgentTokens[$agent.id] = New-CollabHexSecret
-    }
-  }
-  [IO.File]::WriteAllText($script:CollabAgentTokenFile, ($savedAgentTokens | ConvertTo-Json))
-  $tokenEnvs = [ordered]@{}
-  foreach ($agent in $hubAgents) {
-    $safeId = ([string]$agent.id).ToUpperInvariant() -replace '[^A-Z0-9]', '_'
-    $tokenEnvs[$agent.id] = "LARK_COLLAB_AGENT_TOKEN_$safeId"
-  }
-  $config = [ordered]@{
-    schemaVersion = 2
-    listen = [ordered]@{ host = $listenHost; port = $listenPort }
-    ledgerPath = 'collaboration.jsonl'
-    tokenEnv = 'LARK_COLLAB_HUB_TOKEN'
-    auth = [ordered]@{ agentTokenEnvs = $tokenEnvs }
-    leaseMinutes = if ($pilot.hub.leaseMinutes) { [int]$pilot.hub.leaseMinutes } else { 30 }
-    maxCausalDepth = if ($pilot.hub.maxCausalDepth) { [int]$pilot.hub.maxCausalDepth } elseif ($pilot.hub.maxHops) { [int]$pilot.hub.maxHops } else { 8 }
-    maxConversationTurns = if ($pilot.hub.maxConversationTurns) { [int]$pilot.hub.maxConversationTurns } else { 32 }
-    agents = $hubAgents
-  }
-  [IO.File]::WriteAllText($script:CollabConfigFile, ($config | ConvertTo-Json -Depth 8))
 }
 
 function Get-CollabHubUrl {
-  $hub = (Get-CollabPilotConfig).hub
-  if ($hub.publicUrl) { return ([string]$hub.publicUrl).TrimEnd('/') }
-  $hostName = if ($hub.host -and $hub.host -ne '0.0.0.0') { $hub.host } else { '127.0.0.1' }
-  $port = if ($hub.port) { [int]$hub.port } else { 17321 }
-  return "http://${hostName}:$port"
+  $url = [string](Get-CollabPilotConfig).hub.publicUrl
+  if (!$url.Trim()) { throw 'hub.publicUrl must point to the central Hub.' }
+  return $url.Trim().TrimEnd('/')
 }
 
 function Get-CollabTenantKey {
-  $hub = (Get-CollabPilotConfig).hub
-  if ($hub.tenantKey) { return [string]$hub.tenantKey }
-  if (Test-Path -LiteralPath $script:CollabTenantFile) { return (Get-Content -LiteralPath $script:CollabTenantFile -Raw).Trim() }
-  throw 'hub.tenantKey is required on a worker node.'
+  $key = [string](Get-CollabPilotConfig).hub.tenantKey
+  if (!$key.Trim()) { throw 'hub.tenantKey is required on a Worker.' }
+  return $key.Trim()
 }
 
 function Get-CollabAgentToken([object]$Agent) {
@@ -218,11 +140,6 @@ function Get-CollabAgentToken([object]$Agent) {
     return $value.Trim()
   }
   if ($Agent.credential) { return ([string]$Agent.credential).Trim() }
-  if (Test-Path -LiteralPath $script:CollabAgentTokenFile) {
-    $tokens = Get-Content -LiteralPath $script:CollabAgentTokenFile -Raw | ConvertFrom-Json
-    $property = $tokens.PSObject.Properties[[string]$Agent.id]
-    if ($property -and $property.Value) { return ([string]$property.Value).Trim() }
-  }
   throw "No Hub credential is configured for agent '$($Agent.id)'."
 }
 

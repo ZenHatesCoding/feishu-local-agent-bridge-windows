@@ -15,7 +15,8 @@ and [README.zh.md](./README.zh.md).
 - The Hub is deterministic coordination code, not an LLM.
 - Keep the default one-PC experience working: `role: all` runs the Hub and all
   local Bots. Remote workers are additive. They must not make single-PC use
-  harder and must not start a second Hub.
+  harder. The Worker distribution contains the execution bridge and Hub client;
+  the central Hub service ships with the Hub distribution.
 - On a machine that runs several agents, treat them as if they were on separate
   machines. Each agent gets its own manifest, scheduled task, credential,
   profile root (unless they share one) and observed-topic journal. Only the Hub
@@ -82,8 +83,10 @@ needs Networking and the Distributed Roadmap.
   (`src/config/migrate-v2.ts`, `lark-channel-bridge migrate`). The pilot and
   worker manifest is v2 only; anything else is rejected with
   `Unsupported pilot config schemaVersion.`, so a v1 manifest has to be migrated
-  on purpose. An omitted `role` still means `all`, an omitted `enabled` still
-  means enabled, and an omitted `runOnThisNode` still means this machine.
+  on purpose. The Hub distribution keeps `all` as its default. The Worker
+  distribution uses a Worker manifest with a central Hub URL and tenant key and
+  defaults an omitted `role` to `worker`. Omitted `enabled` and `runOnThisNode`
+  still mean enabled and local, respectively.
 - Add focused tests for authorization, context visibility, idempotency, Pilot
   contracts and documentation navigation when those areas change.
 - Before handoff, run `pnpm test`, `pnpm typecheck`, `pnpm build` and

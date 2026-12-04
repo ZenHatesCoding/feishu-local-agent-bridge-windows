@@ -31,6 +31,9 @@ profile 和对应 Agent 登录。Hermes 保留原安装，通过可移除的项�
 
 每个 Agent 的准确配置见 [Agent bridge 指南](./docs/AGENT_BRIDGES.zh-CN.md)。
 
+`develop/worker` 构建包只包含执行 Bridge 和中央 Hub 客户端。中央服务、账本和
+启动脚本由 Hub 分支交付。
+
 ## 支持的 Agent
 
 | Agent | 当前分支中的 bridge 模式 | 本机前置条件 |

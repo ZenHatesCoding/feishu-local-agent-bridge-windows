@@ -10,17 +10,10 @@ function Write-RepairPhase([string]$Message) { Write-Output "[repair $(Get-Date 
 Write-RepairPhase 'Initialize-CollabRuntimeState'
 Initialize-CollabRuntimeState
 $failures = @()
-if (Test-CollabRunsHub) {
-  Write-RepairPhase 'Start-CollabHub'
-  try { Invoke-CollabRepairStep -Name 'hub' -ScriptPath (Join-Path $PSScriptRoot 'Start-CollabHub.ps1') -ScriptArguments @('-Quiet') }
-  catch { $failures += 'hub'; Write-Warning $_.Exception.Message }
-}
-if (Test-CollabRunsAgents) {
-  foreach ($agent in Get-CollabLocalAgents) {
-    Write-RepairPhase "Start-CollabAgent $($agent.id)"
-    try { Invoke-CollabRepairStep -Name $agent.id -ScriptPath (Join-Path $PSScriptRoot 'Start-CollabAgent.ps1') -ScriptArguments @('-Agent', $agent.id, '-SkipStatus') }
-    catch { $failures += $agent.id; Write-Warning $_.Exception.Message }
-  }
+foreach ($agent in Get-CollabLocalAgents) {
+  Write-RepairPhase "Start-CollabAgent $($agent.id)"
+  try { Invoke-CollabRepairStep -Name $agent.id -ScriptPath (Join-Path $PSScriptRoot 'Start-CollabAgent.ps1') -ScriptArguments @('-Agent', $agent.id, '-SkipStatus') }
+  catch { $failures += $agent.id; Write-Warning $_.Exception.Message }
 }
 Write-RepairPhase 'Status-CollabPilot'
 try { Invoke-CollabRepairStep -Name 'status' -ScriptPath (Join-Path $PSScriptRoot 'Status-CollabPilot.ps1') }

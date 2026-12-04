@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -110,17 +110,24 @@ describe('Collaboration Pilot Windows startup contract', () => {
     expect(ledger).toContain('legacyPath');
   });
 
-  it('generates hub credentials only with APIs Windows PowerShell 5.1 has', () => {
+  it('ships only Worker launchers and central Hub client commands', () => {
     const common = readPilotScript('Pilot.Common.ps1');
+    const start = readPilotScript('Start-CollabAgent.ps1');
+    const launcherDir = join(process.cwd(), 'scripts', 'collab-pilot');
+    const cli = readFileSync(join(process.cwd(), 'src', 'cli', 'index.ts'), 'utf8');
+    const library = readFileSync(join(process.cwd(), 'src', 'index.ts'), 'utf8');
 
-    // `[Convert]::ToHexString` is .NET 5+ and `RandomNumberGenerator::GetBytes(int)`
-    // is .NET Core 3.0+; both are missing in the 5.1 interpreter the scheduled
-    // tasks launch, where they used to abort hub-state initialization.
-    expect(common).toContain('function New-CollabHexSecret');
-    expect(common).toContain('[BitConverter]::ToString');
-    expect(common).not.toMatch(/\[Convert\]::ToHexString\(/);
-    expect(common).not.toMatch(/RandomNumberGenerator\]::GetBytes\(\d/);
-    expect(common.match(/New-CollabHexSecret/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    for (const name of ['Start-CollabHub.ps1', 'run-hub.ps1', 'Export-CollabWorkerConfig.ps1']) {
+      expect(existsSync(join(launcherDir, name))).toBe(false);
+    }
+    expect(common).not.toMatch(/hub-token\.txt|agent-tokens\.json|hub-config\.json|New-CollabHexSecret/);
+    expect(start).toContain('Test-CollabHubHealth');
+    expect(readPilotScript('Setup-CollabPilot.ps1')).toContain('collaboration-worker.example.json');
+    expect(cli).not.toContain('runCollaborationHub');
+    expect(cli).toContain('runCollaborationDelegate');
+    expect(cli).toContain('runArtifactPublish');
+    expect(library).not.toContain('CollaborationHubServer');
+    expect(library).toContain('CollaborationClient');
   });
 
 });

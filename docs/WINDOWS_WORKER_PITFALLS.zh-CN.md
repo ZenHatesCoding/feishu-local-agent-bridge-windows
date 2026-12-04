@@ -74,7 +74,7 @@ if (-not ('System.Net.Http.HttpClientHandler' -as [type])) {
 
 ## 3. 从这台机器到 Hub 的 `/health` 是间歇性的
 
-症状：偶发 `Start-CollabAgent.ps1` 抛 `Remote Hub is unavailable: …`，但同一个
+症状：偶发 `Start-CollabAgent.ps1` 抛 `Central Hub is unavailable: …`，但同一个
 Hub 在新开 shell 里用 `Invoke-WebRequest` 5/5 都能连上。timeout 太短会把真实的、
 短暂的 TCP 抖动当成故障。
 
@@ -526,6 +526,7 @@ adapter 运行期启动的 node 来自 profile 里的 `deepseekHarness.binaryPat
 
 ## 19. Windows PowerShell 5.1 既没有 `[Convert]::ToHexString` 也没有 `RandomNumberGenerator::GetBytes(int)`
 
+这节适用于中央 Hub 检出目录及其服务脚本。
 症状：在 Hub 机器上（`role: all` 或 `hub`），`Start-CollabPilot.ps1`、
 `Start-CollabHub.ps1`、`Start-CollabAgent.ps1` 在写出
 `hub-token.txt`、`tenant-key.txt`、`agent-tokens.json`、`hub-config.json` 之前就失败：
@@ -538,8 +539,7 @@ Method invocation failed because [System.Security.Cryptography.RandomNumberGener
 `[Convert]::ToHexString` 是 .NET 5 才有的，静态的
 `RandomNumberGenerator.GetBytes(int)` 是 .NET Core 3.0 才有的。而计划任务跑的是
 `powershell.exe`，也就是 .NET Framework 4.8 上的 Windows PowerShell 5.1，两者都不存在。
-worker 角色不会踩到（它在生成 hub 状态之前就 return 了），所以只有 Hub 机器会直接
-起不来。
+这会影响 Hub 的初始化。Worker 使用中央节点分配的凭据。
 
 修法（已在 `Pilot.Common.ps1::New-CollabHexSecret`）：用
 `[Security.Cryptography.RandomNumberGenerator]::Create()` 建实例，用实例重载
@@ -553,12 +553,12 @@ worker 角色不会踩到（它在生成 hub 状态之前就 return 了），所
 
 ---
 
-## 20. "每个 agent 一个 supervisor"必须认识三种凭据来源，以及脱离的 Hermes 网关
+## 20. Worker 监督进程的凭据与脱离的 Hermes 网关
 
 在"保活一个 agent"的循环里，两个存活判断很容易写错：
 
 1. 只看 `credentialEnv` 的 Process 作用域。agent 完全可以用 manifest 里的内联
-   `credential`，或者用 `.runtime\agent-tokens.json`；认这套优先级的是
+   `credential`，或者在清单中声明凭据环境变量；负责读取的是
    `Get-CollabAgentToken`。只看环境变量的判断会在一个配置正确的 agent 上永远等待，
    每次重试都打印"凭据未设置"。
 2. 只要 `pids.json` 里没有 launcher PID 就重启。脱离的 Hermes 网关在**没有 launcher**

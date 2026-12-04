@@ -113,9 +113,9 @@ their task relationship, producer, integrity and retrieval locator.
 
 ### Process Role, Bind Address And Public URL
 
-The Pilot manifest carries `role: "all" | "hub" | "worker"`; omitting it means
-`all`, which keeps an existing single-computer manifest working unchanged. The
-role decides two independent things:
+The Hub distribution preserves `role: "all"` when its manifest omits the role.
+The Worker distribution on `develop/worker` uses a Worker manifest and packages
+the execution bridge and Hub client.
 
 | Role | Runs a local Hub | Starts local Agents |
 | --- | --- | --- |
@@ -123,11 +123,10 @@ role decides two independent things:
 | `hub` | yes | no |
 | `worker` | no | yes |
 
-A worker never creates the Hub token file, the tenant key file, `agent-tokens.json`
-or `hub-config.json`, and `Start-CollabHub.ps1` refuses to run with
-`This Pilot config is a worker node and does not run a local Hub.` Before starting
-an Agent on a non-Hub role the Pilot probes the remote Hub and fails fast with
-`Remote Hub is unavailable: <url>`.
+The Worker build contains neither the Hub service nor its launch scripts. It
+keeps only local bridge state and takes the central address, tenant key and its
+own Agent credential from the Worker configuration. Before launching a Bot,
+Pilot checks that the central Hub is reachable.
 
 `hub.bindHost` (or the legacy `hub.host`) becomes the Hub's listen host and
 defaults to `127.0.0.1`; `hub.port` defaults to `17321`. `hub.publicUrl` is the

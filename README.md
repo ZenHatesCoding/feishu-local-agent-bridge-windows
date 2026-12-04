@@ -7,13 +7,14 @@ Feishu/Lark, either as independent bots or as a team collaborating in any admitt
 
 ## Which Branch To Clone
 
-The repository ships the Hub, the collaboration protocol, the bridge adapters and
-the Windows process management. Pick the branch that matches the machine:
+The Hub distribution owns the central service. The Worker distribution ships
+execution bridges, the Hub client and Windows process management. Pick the
+branch that matches the machine.
 
 | Branch | Contains | Clone it on |
 | --- | --- | --- |
 | `release/worker` | Hub-less worker deployment as released: worker bootstrap, adapters, process management, one whole-pilot task | **A machine that runs bots but must never start a Hub** |
-| `develop/worker` | Worker-side development. Adds the per-agent supervisor and task, the per-agent journal root, and the Windows fixes listed below | A worker machine that wants those, or contributes back |
+| `develop/worker` | Worker-side development. Ships the execution bridge, Hub client, per-agent supervisor and journal | A worker machine that wants those, or contributes back |
 | `release/hub` | Stable Hub deployment | The machine that runs the Hub (usually also bots) |
 | `develop/hub` | Hub-side development | Hub-side work only |
 | `codex/lan-collaboration` | Private-network experiments | Reference only |
@@ -128,7 +129,7 @@ app/profile, the launch command, the workspace and the model settings. Read
 
 ## Run Bots Without A Hub
 
-A second Windows machine runs the same bridge code in the `worker` role. It talks
+A Worker machine runs the execution bridge and a Hub client. It talks
 to a Hub over a private network, starts no Hub of its own, and gives every agent
 its own manifest, scheduled task, credential and observed-topic journal. Two
 agents on one machine behave like two machines.

@@ -12,9 +12,8 @@ Feishu collaboration Hub, and manage background processes, logs, context and
 artifact delivery. Agent names and paths come from the Git-ignored
 `.runtime\pilot.local.json`, not repository hard-coding.
 
-With the default `role: "all"`, one Windows computer still manages the Hub and
-its local Agents. A `worker` role connects to the central Hub and a `hub` role
-is center-only; a worker never starts another Hub.
+The Worker Pilot manages only local bridge processes and connects them to the
+central Hub. Use a Worker manifest and put the central address in `hub.publicUrl`.
 
 ## Setup To Rollback
 
@@ -25,7 +24,7 @@ notepad .\.runtime\pilot.local.json
 .\scripts\collab-pilot\Install-CollabPilotStartup.ps1 -StartNow
 ```
 
-Setup copies `config\collaboration-pilot.example.json` to the manifest, and can
+Setup copies `config\collaboration-worker.example.json` to the manifest, and can
 also run `pnpm install`/`pnpm build`. Validation is offline: it checks paths and
 required fields, and does not connect Feishu, stop bridges or install Hermes.
 Pass `-Config` to point a script at a manifest other than the default
@@ -33,13 +32,13 @@ Pass `-Config` to point a script at a manifest other than the default
 
 ## Supervisors
 
-`Install-CollabPilotStartup.ps1` registers a current-user logon task, so the Hub
-and Bots do not depend on a PowerShell, Codex, or ChatGPT window. There are two
+`Install-CollabPilotStartup.ps1` registers a current-user logon task, so the Bots
+do not depend on a PowerShell, Codex, or ChatGPT window. There are two
 shapes, and they are not interchangeable:
 
 - **Whole pilot** (the default): runs `Run-CollabPilotSupervisor.ps1`, which
-  calls `Start-CollabPilot.ps1` every 15 seconds (`-PollSeconds` 5–300) and
-  brings the Hub and every local agent back together.
+  calls `Start-CollabPilot.ps1` every 300 seconds (`-PollSeconds` 5–300) and
+  starts or repairs each local agent.
 - **Per agent** (`-Agent <id>`): runs
   `Run-CollabAgentSupervisor.ps1 -Agent <id>`, which is event-driven. It blocks
   while the bridge is healthy, and wakes only for the Hub, for that agent's

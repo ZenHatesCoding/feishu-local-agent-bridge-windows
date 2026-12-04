@@ -22,12 +22,8 @@ if ($agentConfig.credentialEnv -and -not [Environment]::GetEnvironmentVariable([
 }
 
 Initialize-CollabRuntimeState
-if (Test-CollabRunsHub) {
-  & (Join-Path $PSScriptRoot 'Start-CollabHub.ps1') -Quiet
-} else {
-  $healthy = Test-CollabHubHealth -TimeoutSeconds 3
-  if (!$healthy) { throw "Remote Hub is unavailable: $(Get-CollabHubUrl)" }
-}
+$healthy = Test-CollabHubHealth -TimeoutSeconds 3
+if (!$healthy) { throw "Central Hub is unavailable: $(Get-CollabHubUrl)" }
 $table = Read-CollabPidTable
 if (Test-CollabPid $table[$Agent]) {
   Write-Output "$Agent is already running (PID $($table[$Agent]))."

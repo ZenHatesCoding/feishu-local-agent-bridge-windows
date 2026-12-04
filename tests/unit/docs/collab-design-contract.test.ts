@@ -72,7 +72,7 @@ describe('collaboration design and Windows operations contract', () => {
     for (const phrase of [
       'Setup-CollabPilot.ps1',
       'Test-CollabPilotConfig.ps1',
-      'collaboration-pilot.example.json',
+      'collaboration-worker.example.json',
       '.runtime\\pilot.local.json',
       'Start-CollabPilot.ps1',
       'Start-CollabAgent.ps1 -Agent planner',

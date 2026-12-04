@@ -7,30 +7,24 @@
 
 ## Responsibility Boundary
 
-The central Hub computer runs `release/hub`, including the single-PC
-`role: "all"` case. A second computer that must not start a Hub should clone
-`release/worker` and follow
-[Windows Worker Deployment](./WINDOWS_WORKER_DEPLOYMENT.md) instead.
+The Worker runs local bridge processes and connects to one central Hub. Use
+`release/hub` on the central machine for the Hub service or a one-PC deployment.
+See [Windows Worker Deployment](./WINDOWS_WORKER_DEPLOYMENT.md) for first setup.
+The Worker-only build is maintained on `develop/worker`.
 
-The project deploys the local Hub, the task ledger, the visibility and routing
-protocol, the artifact store, the maintained bridge adapters, the Hermes Hook
-and background process management. That includes the collaboration environment
+The Worker deploys bridge adapters, the Hub client, local topic journals, the
+Hermes Hook and background process management. That includes the collaboration environment
 variables an Agent run needs and the `collab-artifact.cmd` delivery command. The
 user supplies Windows/Git/Node/pnpm, the installed and logged-in agents, one
 Feishu app/profile per bot, the actual launch commands, workspaces and model
 settings.
-
-Pilot supports both one Windows computer running the Hub and all Bots, and
-multiple computers connected to one Hub. Start with `role: "all"`: the main PC
-is both the center and an execution node. Later workers add Bots without moving
-the Bots already running on the main PC.
 
 The project does not install, reinstall or upgrade agents and does not store
 Feishu App Secrets in the pilot manifest.
 
 Each supervisor repair checks components independently with a 45-second limit
 per startup/status step. A failed or hung Bot does not skip the remaining Bots.
-Timeout cleanup preserves the registered Hub/Bot launcher trees. The PID table
+Timeout cleanup preserves the registered Bot launcher trees. The PID table
 indicates process liveness, not whether a native model can complete a task;
 check bridge run results and, for desktop Antigravity, Sidecar activity too.
 
@@ -56,7 +50,7 @@ Run this in PowerShell. `<repo>` below is the checkout directory; the examples
 use `C:\feishu-local-agent-bridge`, which is also the default state path.
 
 ```powershell
-git clone --branch release/hub --single-branch `
+git clone --branch develop/worker --single-branch `
   https://github.com/ZenHatesCoding/feishu-local-agent-bridge-windows.git `
   C:\feishu-local-agent-bridge
 Set-Location C:\feishu-local-agent-bridge
@@ -65,7 +59,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 ```
 
 Setup runs `pnpm install`, `pnpm build` and creates Git-ignored
-`.runtime\pilot.local.json` from `config\collaboration-pilot.example.json`.
+`.runtime\pilot.local.json` from `config\collaboration-worker.example.json`.
 It preserves an existing manifest unless `-Force` is explicit.
 
 ```powershell
@@ -82,27 +76,18 @@ The manifest is one JSON file (`schemaVersion: 2`) whose default path is
 `Test-CollabPilotConfig`, `Start-CollabPilot`, `Start-CollabAgent`,
 `Stop-CollabPilot`, `Stop-CollabAgent`, `Status-CollabPilot`,
 `Get-CollabPilotLog`, `Install-CollabPilotStartup`,
-`Uninstall-CollabPilotStartup`, `Export-CollabWorkerConfig`) take `-Config` to
-point at another copy. `run-agent.ps1` and `run-hub.ps1` take no parameters and
-inherit `LARK_COLLAB_PILOT_CONFIG` from whoever launched them.
+`Uninstall-CollabPilotStartup`) take `-Config` to point at another copy.
+`run-agent.ps1` inherits `LARK_COLLAB_PILOT_CONFIG` from its launcher.
 
-Two things are structurally required: `schemaVersion` and an `agents[]` list
-with at least one enabled entry. Everything else has a default, so older
-manifests keep working without edits.
-
-`hub.maxCausalDepth` limits nested work delegation (`ask` / `handoff`); returning
-a consultation closes that level. `hub.maxConversationTurns` independently bounds
-autonomous causal messages (including consultation round trips), not topic age.
-Human instructions start fresh roots. Existing ledger ancestry is retained.
-The Pilot manifest schema is version 2; omitted values retain their defaults.
+Use schema version 2, an enabled Agent, and the central Hub URL and tenant key.
 
 Top-level fields:
 
 | Field | Default when omitted | Meaning |
 | --- | --- | --- |
-| `role` | `"all"` | `all`, `hub` or `worker`; any other value is rejected |
+| `role` | `"worker"` | Worker manifest |
 | `nodeId` | the machine name | identifies this node to the Hub |
-| `hub` | — | bind address, public URL, port, tenant key and limits |
+| `hub` | — | Central Hub URL and shared tenant key |
 | `larkCliJs` | empty, then auto-resolved | real `@larksuite/cli` JavaScript entry |
 | `commonEnvironment` | — | environment for every local agent |
 | `unsetEnvironment` | — | variables the pilot removes before it applies the manifest |
@@ -113,25 +98,16 @@ working directory and environment. The fields that change behavior:
 
 - `enabled` omitted means enabled; `enabled: false` keeps a bot registered in
   the manifest without registering or starting it.
-- `runOnThisNode: false` registers the Agent with the Hub but does not launch it
-  on this machine, which is how the main PC pre-registers a remote worker. When
-  omitted, the Agent runs here.
+- `runOnThisNode: false` excludes the Agent from this Worker’s launch list.
+  The central Pilot registers Agent identities.
 - `credentialEnv` names the environment variable holding the Agent's Hub
-  credential; `credential` is the literal fallback. On a Hub or `all` node the
-  credential comes from `.runtime\agent-tokens.json` unless one of the two is set.
+  credential; `credential` is the inline alternative.
 - Optional `original.stop/start` commands switch between collaboration and an
   existing independent bridge. `ignoreExitCode` on the stop command is useful
   when "the original bridge was not running" is not an error; do not ignore
   failures on the restore command.
 - Only Hermes uses `hermesHook`, which copies this project's Hook into the
   configured Hermes home and removes only that Hook again.
-- `hub.maxCausalDepth` limits one Agent-to-Agent causal chain, not the lifetime
-  number of turns in a topic. Legacy `maxHops` is read only for manifest
-  migration; new manifests should use `maxCausalDepth`. `hub.leaseMinutes`
-  defaults to `30` and `hub.maxConversationTurns` to `32`.
-- `hub.bindHost` wins over the older `hub.host`; the listen port defaults to
-  `17321`.
-
 Paths are expanded before use: the tokens `${REPO_ROOT}`, `${STATE_DIR}`,
 `${USERPROFILE}` and `${LOCALAPPDATA}` are replaced first, then ordinary `%VAR%`
 Windows variables such as `%USERPROFILE%` or `%PATH%` are expanded. Escape
@@ -142,72 +118,13 @@ DeepSeek Harness and Hermes launch examples. A launch command alone is not
 enough for an unknown agent: its bridge must request `collaboration_context`,
 honor dispatch authorization, submit final actions and publish artifacts.
 
-## Single-PC Compatibility And Node Roles
+## Connect To The Central Hub
 
-An existing manifest without `role` means `all`, preserving the original
-single-PC startup behavior.
-
-| Role | Runs the Hub | Starts local Agents | Use it for |
-| --- | --- | --- | --- |
-| `all` | yes | yes | One machine that is both the center and an execution node; the default |
-| `hub` | yes | no | A machine that only coordinates |
-| `worker` | no | yes | A second machine that connects to `hub.publicUrl` |
-
-For a main PC that is also an execution node:
-
-```json
-{
-  "role": "all",
-  "nodeId": "main-pc",
-  "hub": {
-    "bindHost": "100.x.y.z",
-    "publicUrl": "http://100.x.y.z:17321",
-    "port": 17321,
-    "tenantKey": "one-private-shared-domain"
-  },
-  "agents": [
-    {
-      "id": "world",
-      "displayName": "World",
-      "aliases": ["codex"],
-      "enabled": true,
-      "launch": {
-        "filePath": "node.exe",
-        "arguments": ["C:\\feishu-local-agent-bridge\\dist\\cli.js", "run", "--profile", "world"],
-        "workingDirectory": "C:\\workspaces\\world"
-      }
-    }
-  ]
-}
-```
-
-`id` is the Hub-side identity and the value `-Agent` takes, `displayName` and
-`aliases` are what the Hub matches when resolving a delegation target, and
-`launch` has to start a bridge that already speaks the Hub protocol. See
-[Agent bridges](./AGENT_BRIDGES.md) for one manifest per engine.
-
-Use a Tailscale, WireGuard, or enterprise VPN address. `bindHost` decides which
-interfaces the Hub listens on, and `publicUrl` is the address the local bots use
-to reach it. Each Agent gets its own 256-bit random credential, the main node
-keeps them in `.runtime\agent-tokens.json`, and the Hub derives the caller's
-identity from the credential, so an Agent cannot impersonate another by editing a
-request body. See [Networking](./NETWORKING.md) for the transport, the security
-boundary and the troubleshooting order.
-
-Export a private starter manifest for a registered Agent:
-
-```powershell
-.\scripts\collab-pilot\Export-CollabWorkerConfig.ps1 `
-  -Agent reviewer -HubUrl http://100.x.y.z:17321 `
-  -OutputPath .\.runtime\worker-reviewer.local.json
-```
-
-The export contains one credential, forces `enabled` and `runOnThisNode` to
-true, and replaces `nodeId` with a placeholder, so the target machine must set
-its own node id. Transfer it privately, never commit it, and update
-node-specific launch/profile/workspace paths before using `-Config`.
-`config\collaboration-worker.example.json` shows environment-based credentials.
-Exporting can only be done from a node whose role runs the Hub.
+Set `hub.publicUrl` to the central node’s reachable address, `hub.tenantKey` to
+its configured collaboration domain, and each Agent's `credentialEnv` to the
+environment variable that holds that Agent's credential. See
+[Networking](./NETWORKING.md) and the [Worker deployment guide](./WINDOWS_WORKER_DEPLOYMENT.md).
+The central Hub node generates and exports Worker credentials.
 
 ## Adapting Different Agents
 
@@ -392,7 +309,7 @@ hidden child processes are not the durable cross-terminal lifecycle contract.
 .\scripts\collab-pilot\Get-CollabPilotLog.ps1 -Name planner -Follow
 ```
 
-Status always prints `Hub health: True` or `Hub health: False` first, then one
+Status always prints `Central Hub reachable: True` or `Central Hub reachable: False` first, then one
 record per component with `Name`, `PID`, `Running`, `Worker` and `LastError`.
 `Running` is true when the tracked launcher is alive, or when a Hermes gateway
 reports healthy after its own launcher exited (`Worker` then reads

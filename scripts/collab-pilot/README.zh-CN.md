@@ -11,8 +11,7 @@
 进程、日志、上下文和文件交付。Agent 名称与路径不写死在仓库里，来自 Git 忽略的
 `.runtime\pilot.local.json`。
 
-默认 `role: "all"` 时，Hub 和本机 Agent 仍由这一台 Windows 电脑统一管理。
-`worker` 角色连中央 Hub，`hub` 是纯中心角色；worker 不会另起一个 Hub。
+Worker Pilot 只管理本机 Bridge 进程。清单里的 `hub.publicUrl` 指向中央 Hub。
 
 ## 从 Setup 到验证再到回退
 
@@ -23,19 +22,18 @@ notepad .\.runtime\pilot.local.json
 .\scripts\collab-pilot\Install-CollabPilotStartup.ps1 -StartNow
 ```
 
-Setup 把 `config\collaboration-pilot.example.json` 复制成清单，也可以顺带跑
+Setup 把 `config\collaboration-worker.example.json` 复制成清单，也可以顺带跑
 `pnpm install`/`pnpm build`。校验是离线的：只检查路径和必需字段，不连飞书、不
 停 bridge、不装 Hermes。清单不是默认的 `.runtime\pilot.local.json` 时，用
 `-Config` 指定。
 
 ## 监督进程
 
-`Install-CollabPilotStartup.ps1` 给当前 Windows 用户注册一个登录启动任务，Hub 和
+`Install-CollabPilotStartup.ps1` 给当前 Windows 用户注册一个登录启动任务，
 Bot 因此不依赖 PowerShell、Codex 或 ChatGPT 窗口。两种形态互不替代：
 
-- **整机模式**（默认）：运行 `Run-CollabPilotSupervisor.ps1`，每 15 秒
-  （`-PollSeconds` 5–300）调一次 `Start-CollabPilot.ps1`，把 Hub 和本机全部
-  Agent 一起拉回。
+- **整机模式**（默认）：运行 `Run-CollabPilotSupervisor.ps1`，每 300 秒
+  （`-PollSeconds` 5–300）调用 `Start-CollabPilot.ps1`，逐个启动或恢复本机 Agent。
 - **每 Agent 模式**（`-Agent <id>`）：运行
   `Run-CollabAgentSupervisor.ps1 -Agent <id>`，事件驱动：bridge 健康时它阻塞在
   等待上，只在 Hub 不可达、该 Agent 凭据缺失或启动器退出时才醒来。一台机器跑
@@ -83,7 +81,7 @@ Bot 因此不依赖 PowerShell、Codex 或 ChatGPT 窗口。两种形态互不�
 [Windows 运维](../../docs/WINDOWS_OPERATIONS.zh-CN.md) 记录了每个清单字段、状态
 列和回退命令。
 
-仓库负责 Hub 和运行编排；使用者负责装好并登录自己的 Agent、准备飞书应用与
+仓库负责 Worker 和运行编排；使用者负责装好并登录自己的 Agent、准备飞书应用与
 profile，并填写实际启动命令。
 
 Antigravity 用 `agy.exe` 时，启动器会读取 Windows 当前用户代理，并且只把它传给

@@ -7,10 +7,6 @@ if ($Config) { $env:LARK_COLLAB_PILOT_CONFIG = [IO.Path]::GetFullPath($Config) }
 $agents = @(Get-CollabLocalAgents)
 [array]::Reverse($agents)
 foreach ($agent in $agents) { & (Join-Path $PSScriptRoot 'Stop-CollabAgent.ps1') -Agent $agent.id }
-if (Test-CollabRunsHub) {
-  Stop-CollabComponent 'hub'
-  Write-Output 'Collaboration Hub stopped.'
-}
 
 if ($RestoreOriginals) {
   [array]::Reverse($agents)

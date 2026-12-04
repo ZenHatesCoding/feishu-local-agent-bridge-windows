@@ -32,7 +32,6 @@ import {
   runArtifactResolve,
   runCollaborationAction,
   runCollaborationDelegate,
-  runCollaborationHub,
 } from './commands/hub';
 
 const program = new Command();
@@ -79,15 +78,7 @@ for (const mode of ['read', 'search'] as const) {
 
 const hub = program
   .command('hub')
-  .description('Run the experimental Feishu multi-agent collaboration control plane');
-
-hub
-  .command('run')
-  .description('Run the collaboration hub in the foreground')
-  .requiredOption('-c, --config <path>', 'path to collaboration hub config')
-  .action(async (opts: { config: string }) => {
-    await runCollaborationHub(opts);
-  });
+  .description('Send collaboration actions and artifacts to the central Hub');
 
 for (const action of ['reply', 'handoff', 'ask', 'return', 'complete'] as const) {
   hub

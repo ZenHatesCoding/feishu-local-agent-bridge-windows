@@ -108,8 +108,8 @@ GitHub 和飞书分别保存代码与普通文件；Hub 保存它们属于哪个
 
 ### Pilot 部署角色和地址
 
-清单里的 `role` 取 `"all"`、`"hub"` 或 `"worker"`，省略时按 `all` 处理，旧清单无需
-修改。角色只决定两件事：
+Hub 发行版的清单省略 `role` 时仍按 `all` 处理。`develop/worker` 则使用 Worker 清单，
+交付执行 Bridge 和 Hub 客户端。
 
 | 角色 | 是否运行本机 Hub | 是否启动本机 Agent |
 | --- | --- | --- |
@@ -117,10 +117,8 @@ GitHub 和飞书分别保存代码与普通文件；Hub 保存它们属于哪个
 | `hub` | 是 | 否 |
 | `worker` | 否 | 是 |
 
-`worker` 不创建 `hub-token.txt`、`tenant-key.txt`、`agent-tokens.json` 和
-`hub-config.json`；`Start-CollabHub.ps1` 在 worker 角色下直接拒绝执行
-（`This Pilot config is a worker node and does not run a local Hub.`）。非 Hub 角色
-启动 Agent 前会先探测远程 Hub，不通就报 `Remote Hub is unavailable: <url>`。
+Worker 构建包只维护本地 Bridge 状态。中央地址、协作域和自己的 Agent 凭据来自 Worker
+清单和环境变量。Hub 服务和启动脚本由 Hub 分支交付，Worker 在启动 Bot 前探测中央 Hub。
 
 `hub.bindHost`（兼容旧的 `hub.host`）决定 Hub 监听地址，默认 `127.0.0.1`；
 `hub.port` 默认 `17321`；`hub.publicUrl` 是各节点访问 Hub 的地址，缺省时按

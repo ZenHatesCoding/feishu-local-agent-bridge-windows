@@ -7,13 +7,13 @@
 
 ## 责任边界
 
-中心 Hub 电脑（也包括单机 `role: "all"`）克隆 `release/hub`。第二台只运行
-Worker、绝不启动 Hub 的电脑克隆 `release/worker`，并使用
+Worker 运行本机 Bridge，统一连接中央 Hub。`release/hub` 用于中心机器和单机
+部署。`develop/worker` 维护纯 Worker 构建包，首次部署见
 [Windows Worker 部署指南](./WINDOWS_WORKER_DEPLOYMENT.zh-CN.md)。
 
 本项目可以部署和管理：
 
-- 本机 Collaboration Hub、任务账本、上下文权限和文件产物库；
+- 中央 Hub 客户端、本机话题日志和文件产物缓存；
 - 已集成的 Node bridge，以及供 Hermes 使用的可撤销 Hook；
 - 任意数量、任意名字 Agent 的后台启动、PID、日志、健康检查和原桥回退；
 - Agent 运行时需要的协作环境变量和 `collab-artifact.cmd` 文件交付命令。
@@ -28,13 +28,8 @@ Worker、绝不启动 Hub 的电脑克隆 `release/worker`，并使用
 
 项目不会安装、重装或升级用户的 Agent，也不会把飞书 App Secret 写入部署清单。飞书凭据继续留在各 bridge 的 profile 目录中。
 
-Pilot 既支持一台 Windows 电脑运行 Hub 和全部 Bot，也支持多台电脑连接同一个 Hub。
-推荐从 `role: "all"` 开始：主电脑既是中心，也是现有 Bot 的执行节点；以后再增加
-`worker`，不需要拆走主电脑上的 Bot。安全边界和后续计划见
-[跨电脑路线图](./DISTRIBUTED_DEPLOYMENT_ROADMAP.zh-CN.md)。
-
 监督进程逐个检查组件，每个启动/状态检查步骤限时 45 秒。某个 Bot 失败或卡住后仍继续
-检查其他 Bot；超时清理保护 PID 表中已登记的 Hub/Bot 启动器及其后代。PID 表只证明
+检查其他 Bot；超时清理保护 PID 表中已登记的 Bot 启动器及其后代。PID 表只证明
 进程存活，模型是否能完成任务还需查看 bridge 运行结果；Antigravity 客户端还需核对 Sidecar 活动。
 
 使用 App 管理的 Codex 安装时，Pilot 在启动时刷新当前 Worker 对应的 profile 和清单；
@@ -54,13 +49,13 @@ Coordinator 都需 `im:message.group_msg` 或平台支持的 `:readonly` 对应�
 `C:\feishu-local-agent-bridge`，它同时也是默认的 `.runtime` 状态目录所在位置。
 
 ```powershell
-git clone --branch release/hub --single-branch https://github.com/ZenHatesCoding/feishu-local-agent-bridge-windows.git C:\feishu-local-agent-bridge
+git clone --branch develop/worker --single-branch https://github.com/ZenHatesCoding/feishu-local-agent-bridge-windows.git C:\feishu-local-agent-bridge
 Set-Location C:\feishu-local-agent-bridge
 Set-ExecutionPolicy -Scope Process Bypass
 .\scripts\collab-pilot\Setup-CollabPilot.ps1
 ```
 
-Setup 会执行 `pnpm install` 和 `pnpm build`，并从 `config\collaboration-pilot.example.json` 生成不受 Git 跟踪的 `.runtime\pilot.local.json`。已有本地配置默认不会被覆盖；只有明确传 `-Force` 才会重建。
+Setup 会执行 `pnpm install` 和 `pnpm build`，并从 `config\collaboration-worker.example.json` 生成不受 Git 跟踪的 `.runtime\pilot.local.json`。已有本地配置默认不会被覆盖；只有明确传 `-Force` 才会重建。
 
 编辑本地清单后进行只读预检：
 
@@ -78,20 +73,18 @@ notepad .\.runtime\pilot.local.json
 `Test-CollabPilotConfig`、`Start-CollabPilot`、`Start-CollabAgent`、
 `Stop-CollabPilot`、`Stop-CollabAgent`、`Status-CollabPilot`、
 `Get-CollabPilotLog`、`Install-CollabPilotStartup`、
-`Uninstall-CollabPilotStartup`、`Export-CollabWorkerConfig`）都支持 `-Config`
-指向其他副本；`run-agent.ps1` 和 `run-hub.ps1` 不带参数，它们从启动方继承
-`LARK_COLLAB_PILOT_CONFIG`。
+`Uninstall-CollabPilotStartup`）都支持 `-Config` 指向其他副本。
+`run-agent.ps1` 从启动方继承 `LARK_COLLAB_PILOT_CONFIG`。
 
-结构上只有两样是必需的：`schemaVersion`，以及至少有一个 `enabled` 条目的
-`agents[]`。其余字段都有默认值，因此旧清单无需修改即可继续使用。
+清单需要 schema v2、至少一个启用的 Agent、中央 Hub 地址和协作域。
 
 顶层字段：
 
 | 字段 | 省略时的默认值 | 含义 |
 | --- | --- | --- |
-| `role` | `"all"` | `all`、`hub` 或 `worker`；其他取值会被直接拒绝 |
+| `role` | `"worker"` | Worker 清单 |
 | `nodeId` | 机器名 | 本节点在 Hub 中的标识 |
-| `hub` | — | 监听地址、对外 URL、端口、协作域和各项上限 |
+| `hub` | — | 中央 Hub 地址和协作域 |
 | `larkCliJs` | 留空后自动解析 | 真实 `@larksuite/cli` 的 JavaScript 入口 |
 | `commonEnvironment` | — | 所有本机 Agent 共用的环境变量 |
 | `unsetEnvironment` | — | 应用清单环境之前先清除的变量 |
@@ -121,15 +114,11 @@ notepad .\.runtime\pilot.local.json
 - `displayName` 和 `aliases` 用于解析 Agent 之间的委派目标。
 - `launch` 必须启动已经接入本项目 Hub 协议的 bridge。
 - `enabled` 省略即启用；`enabled: false` 只保留清单里的定义，既不登记到 Hub 也不启动。
-- `runOnThisNode: false` 表示 Agent 会登记到中央 Hub，但不在这台机器启动，适合预先
-  登记另一台电脑上的 Bot；省略时保持原有行为，在本机启动。
+- `runOnThisNode: false` 将 Agent 排除在本机启动列表之外。Agent 身份在中央 Pilot 登记。
 - `credentialEnv` 指向存放该 Agent Hub 凭据的环境变量，`credential` 是明文兜底。
-  Hub 或 `all` 节点两者都未配置时，凭据取自 `.runtime\agent-tokens.json`。
 - `original.stop/start` 可选。配置后，切换到协作 bridge 前会停止旧监听器；回退时可恢复旧监听器，避免同一个飞书 App 同时被两份进程消费。
 - 停止命令在“原 bridge 本来就没运行”时可能返回非零，可对 `original.stop` 设置 `"ignoreExitCode": true`；恢复命令不建议忽略失败。
 - `hermesHook` 仅用于 Hermes。启用后只复制本项目 Hook 到指定 Hermes Home，停止时只删除该 Hook，不修改源码、venv、配置、记忆或技能。
-- `hub.maxCausalDepth` 限制嵌套委派，咨询回报关闭对应层级；`hub.maxConversationTurns` 独立限制包含咨询往返的自主消息数，默认 `32`。人工指令建立新根。旧 `maxHops` 兼容读取，旧账本按父子关系重新推导深度。
-- `hub.bindHost` 优先于旧的 `hub.host`；监听端口默认 `17321`。
 
 路径在使用前会先做展开：先替换 `${REPO_ROOT}`、`${STATE_DIR}`、`${USERPROFILE}`、
 `${LOCALAPPDATA}`，再用 Windows 的 `%VAR%` 规则展开 `%USERPROFILE%`、`%PATH%` 这类
@@ -137,51 +126,11 @@ notepad .\.runtime\pilot.local.json
 
 `larkCliJs` 指向真实飞书 CLI 的 JavaScript 入口，Agent 靠它发送共享文件。若所用 bridge 自己实现了文件发送，可以留空；否则应填写本机实际路径。
 
-## 单机兼容与多机角色
+## 连接中央 Hub
 
-旧清单不写 `role` 时等同于 `all`。三种角色为：
-
-| role | 本机运行 Hub | 本机运行 Bot | 用途 |
-| --- | --- | --- | --- |
-| `all` | 是 | 是 | 默认；一台电脑完整运行，或主电脑兼任中心和执行节点 |
-| `hub` | 是 | 否 | 只做中央服务 |
-| `worker` | 否 | 是 | 额外电脑连接已有中央 Hub |
-
-主电脑可使用以下网络配置。`bindHost` 决定 Hub 监听哪些网卡，`publicUrl` 是本机 Bot
-连接 Hub 的地址；额外 worker 在自己的清单中填写它能访问的同一地址：
-
-```json
-{
-  "role": "all",
-  "nodeId": "main-pc",
-  "hub": {
-    "bindHost": "100.x.y.z",
-    "publicUrl": "http://100.x.y.z:17321",
-    "port": 17321,
-    "tenantKey": "one-private-shared-domain"
-  }
-}
-```
-
-`100.x.y.z` 用 Tailscale、WireGuard 或企业 VPN 私网地址。每个 Agent 使用
-独立的 256 位随机凭据；主节点保存在 `.runtime\agent-tokens.json`，Hub 从凭据推导
-调用者身份，Agent 不能靠修改请求体冒充另一个 Agent。
-联网原理、安全边界和排查顺序见[多电脑联网](./NETWORKING.zh-CN.md)。
-
-为已经登记在主节点清单中的 Agent 生成 worker 清单：
-
-```powershell
-.\scripts\collab-pilot\Export-CollabWorkerConfig.ps1 `
-  -Agent reviewer `
-  -HubUrl http://100.x.y.z:17321 `
-  -OutputPath .\.runtime\worker-reviewer.local.json
-```
-
-导出文件含该 Agent 的一把凭据，会强制把 `enabled` 和 `runOnThisNode` 置为 true，
-并把 `nodeId` 换成占位值，因此目标电脑必须填写自己的节点名。导出文件只能私下传到
-目标电脑，不能提交 Git。目标电脑调整 `nodeId`、启动路径、profile 和工作区后运行
-预检，再用 `-Config` 启动。手工配置时可用 `config\collaboration-worker.example.json`，
-并通过 `credentialEnv` 注入凭据。导出只能在承担 Hub 角色的节点上执行。
+用 `hub.publicUrl` 填写可达的中央地址，`hub.tenantKey` 填写中央清单中的协作域，
+每个 Agent 用自己的 `credentialEnv` 取得独立凭据。凭据由中央节点生成和导出。
+详见[多电脑联网](./NETWORKING.zh-CN.md)和[Worker 部署](./WINDOWS_WORKER_DEPLOYMENT.zh-CN.md)。
 
 ## 适配不同 Agent
 
@@ -340,7 +289,7 @@ Git 忽略配置文件的绝对路径。卸载常驻任务并停止 Pilot：
 .\scripts\collab-pilot\Get-CollabPilotLog.ps1 -Name planner -Follow
 ```
 
-状态输出先打印 `Hub health: True` 或 `Hub health: False`，再为每个组件输出一条含
+状态输出先打印 `Central Hub reachable: True` 或 `Central Hub reachable: False`，再为每个组件输出一条含
 `Name`、`PID`、`Running`、`Worker`、`LastError` 的记录。受管启动器仍存活，或 Hermes
 gateway 在自己的启动器退出后仍然健康时，`Running` 为 true（此时 `Worker` 显示
 `hermes-gateway (detached)`）；其余情况下 `Worker` 列出子进程名。`LastError` 是该组件
@@ -418,7 +367,7 @@ App Secret、profile 目录、导出的 worker 清单或
 第二个 Agent 通过自己的 dispatch 拿到目标，并按需取用那个共享产物；另一个话题不应看到
 这段上下文。
 
-启动后先看 `Hub health: True` 和各本机 Agent 的 `Running: True`、`Worker`。Bot 不回复时
+启动后先看 `Central Hub reachable: True` 和各本机 Agent 的 `Running: True`、`Worker`。Bot 不回复时
 看组件日志。单机模式先验证本机 Bot 之间照常交接。多机模式再让 worker Bot 接手：它应取得
 同一 taskId、自己的 dispatch 和经过权限筛选的上下文；使用另一 Agent 的凭据读取时必须被
 拒绝。Git 交付件可用 `collab-artifact.cmd register-git` 登记 commit locator；飞书文件会在

@@ -39,6 +39,10 @@ Hub's client list.
 
 ## Phase 1 — Clone + build
 
+The `develop/worker` build ships the execution bridge, Hub client and Windows
+supervisors. Use the Hub branch on the central machine to run the server and
+export Worker manifests.
+
 ```powershell
 git clone --branch release/worker --single-branch `
   https://github.com/ZenHatesCoding/feishu-local-agent-bridge-windows.git `
@@ -286,7 +290,7 @@ Expected:
 
 ```
 sun started in background (PID …).
-Hub health: True
+Central Hub reachable: True
 …
 ```
 
@@ -296,7 +300,7 @@ same status block afterwards, because `Start-CollabAgent.ps1` ends by calling
 the status script for that one agent:
 
 ```
-Hub health: True
+Central Hub reachable: True
 Name  PID   Running Worker   LastError
 ----  ---   ------- ------   ---------
 sun   12345     True node.exe
@@ -363,7 +367,7 @@ This registers the Task Scheduler entry `Lark Collaboration Pilot` with:
 
 - Trigger: `AtLogon` for the current user (interactive logon).
 - Action: `Run-CollabPilotSupervisor.ps1` which keeps `Start-CollabPilot`
-  alive on a poll loop (15s default, `-PollSeconds` 5–300) and restarts it on
+  alive on a poll loop (300s default, `-PollSeconds` 5–300) and restarts it on
   exit. A named mutex keeps one supervisor per repo+manifest pair.
 - Settings: `StartWhenAvailable`, restart on failure ×3 / 1min, no battery
   stop, no execution-time limit.

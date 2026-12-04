@@ -38,6 +38,9 @@ Feishu Hub worker。示例：agent `sun`、机器 `my-worker-pc`、Hub 在
 
 ## 阶段 1 — 克隆 + 构建
 
+`develop/worker` 构建包交付执行 Bridge、Hub 客户端和 Windows 监督进程。
+中央机器使用 Hub 分支运行服务和导出 Worker 清单。
+
 ```powershell
 git clone --branch release/worker --single-branch `
   https://github.com/ZenHatesCoding/feishu-local-agent-bridge-windows.git `
@@ -275,7 +278,7 @@ User 级 env var **跨重启保留**，并且 Task Scheduler 任务和交互 Pow
 
 ```
 sun started in background (PID …).
-Hub health: True
+Central Hub reachable: True
 …
 ```
 
@@ -284,7 +287,7 @@ Hub health: True
 `Start-CollabAgent.ps1` 最后会为该 agent 调一次状态脚本：
 
 ```
-Hub health: True
+Central Hub reachable: True
 Name  PID   Running Worker   LastError
 ----  ---   ------- ------   ---------
 sun   12345     True node.exe

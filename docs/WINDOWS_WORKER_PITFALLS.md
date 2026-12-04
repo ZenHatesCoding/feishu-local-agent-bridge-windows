@@ -79,7 +79,7 @@ pitfall #3).
 
 ## 3. Hub `/health` is intermittent from this machine
 
-Symptom: `Start-CollabAgent.ps1` throws `Remote Hub is unavailable: …`
+Symptom: `Start-CollabAgent.ps1` throws `Central Hub is unavailable: …`
 sometimes, but the same Hub answers 5/5 from `Invoke-WebRequest` in a fresh
 shell. A short timeout masks real, brief TCP blips.
 
@@ -569,6 +569,7 @@ output, which is this pitfall and not a Feishu problem.
 
 ## 19. Windows PowerShell 5.1 has neither `[Convert]::ToHexString` nor `RandomNumberGenerator::GetBytes(int)`
 
+This issue concerns the central Hub checkout and its server scripts.
 Symptom: on a Hub node (`role: all` or `hub`), `Start-CollabPilot.ps1`,
 `Start-CollabHub.ps1` or `Start-CollabAgent.ps1` fails before `hub-token.txt`,
 `tenant-key.txt`, `agent-tokens.json` and `hub-config.json` are written:
@@ -581,8 +582,7 @@ Method invocation failed because [System.Security.Cryptography.RandomNumberGener
 `[Convert]::ToHexString` arrived in .NET 5 and the static
 `RandomNumberGenerator.GetBytes(int)` in .NET Core 3.0. The scheduled task runs
 `powershell.exe`, which is Windows PowerShell 5.1 on .NET Framework 4.8, and
-neither method exists there. A `worker` node never noticed, because it returns
-before hub-state creation; a Hub node could not bootstrap at all.
+neither method exists there. This affects Hub bootstrap. The Worker distribution takes its credentials from the central node.
 
 Fix (already in `Pilot.Common.ps1::New-CollabHexSecret`): create the generator
 with `[Security.Cryptography.RandomNumberGenerator]::Create()`, fill a `byte[]`
@@ -596,14 +596,13 @@ fails on 5.1 and succeeds on `pwsh`.
 
 ---
 
-## 20. A per-agent supervisor must know all three credential sources and the detached Hermes gateway
+## 20. Worker supervisor credential lookup and detached Hermes gateways
 
 Two liveness mistakes are easy to make in a "keep one agent alive" loop:
 
 1. Looking only at `credentialEnv` in Process scope. An agent may legitimately be
-   configured with an inline `credential`, or through
-   `.runtime\agent-tokens.json`, and `Get-CollabAgentToken` is the function that
-   owns that precedence. A gate that reads one variable waits forever on a
+   configured with an inline `credential` or an environment variable declared in
+   the manifest. `Get-CollabAgentToken` owns that precedence. A gate that reads one variable waits forever on a
    correctly configured agent and logs "credential not set" on every retry.
 2. Restarting whenever no launcher PID is left in `pids.json`. A detached Hermes
    gateway is healthy with no launcher: `Start-CollabAgent.ps1` removes its own
