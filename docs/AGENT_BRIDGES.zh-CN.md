@@ -23,8 +23,8 @@
 
 ## Agent 类型
 
-`--agent` 只接受四种取值：`claude`、`codex`、`antigravity`、`deepseek-harness`，
-其他取值在解析 profile 时直接报错。Hermes 不属于这四种，它通过自己的 Hook 接入
+`--agent` 接受 `claude`、`codex`、`antigravity`、`deepseek-harness` 和 `minimax-code`。
+其他取值在解析 profile 时直接报错。Hermes 使用独立适配，它通过自己的 Hook 接入
 同一套协作（见 [Hermes](#hermes)）。
 
 | 类型 | 引擎 | 运行期二进制 | 适配器拼出的命令行 |
@@ -33,6 +33,7 @@
 | `codex` | Codex CLI | profile 中的 `codex.binaryPath` | `codex exec --json --sandbox … -C <cwd> -` |
 | `antigravity` | Antigravity CLI（`agy`） | profile 中的 `antigravity.binaryPath` | `agy --input-format stream-json --output-format stream-json --print-timeout … --add-dir <cwd>` |
 | `deepseek-harness` | DeepSeek Harness | `deepseekHarness.binaryPath`（Node）加 `deepseekHarness.entryPath` | `node -e <bootstrap> <entryPath>`；由 bootstrap 以 import 方式加载入口 |
+| `minimax-code` | MiniMax Code | `minimaxCode.binaryPath` + `entryPath` | `mcode acp` |
 
 这些二进制环境变量是创建 profile 时的输入，不是运行期开关：
 
@@ -102,7 +103,7 @@ Agent 不得启动或自动化 WPS、Microsoft Office、文件选择器、保存
 检查交付件：系统注册的 COM 服务仍可能在用户桌面弹窗。缺少可靠的无界面生成器或
 校验工具时，Agent 应明确报告缺失能力，不能要求用户在电脑上接着完成。
 
-四条已维护 Agent 路径统一使用 Hub 生成的同一份协作提示。提示里只给出本地账本
+各受维护的 Agent 路径统一使用 Hub 生成的同一份协作提示。提示里只给出本地账本
 scope 和委派、Artifact 命令的用法，不含历史文件目录。Agent 如需额外一项，用
 `collab-artifact.cmd resolve --task TASK --actor AGENT --name "准确文件名"`；
 需要枚举该任务可见的 Artifact 时用 `--list`。Hermes 不再自行拼接一份完整历史
@@ -123,6 +124,7 @@ Agent 不得拿自身 `.artifacts` 暂存目录冒充交付；只有该发布命
 | Codex app-server（默认业务调用） | 是 | 同一 thread／turn 的 `turn/steer` |
 | DeepSeek Harness 标准 headless runner | 是 | 按次 Cordis 桥接插件调用同一 Agent 的 `steer` |
 | Antigravity App Sidecar | 是 | 对绑定 conversation 调用 `agentapi send-message` |
+| MiniMax Code ACP | 是 | 使用同一活动任务的 `mcode/session/steer` |
 | Claude Code | 否 | 保持原有排队 |
 | Antigravity agy CLI | 否 | 原有单次调用不变 |
 | Hermes Hook | 不属于本次桥接能力 | 原生 gateway 行为不变 |
@@ -147,6 +149,55 @@ runner 和原生 Agent/status API；临时插件不改写用户 profile。Antigr
 参考：[Codex app-server](https://learn.chatgpt.com/docs/app-server)、
 [Antigravity Sidecars](https://antigravity.google/docs/sidecars)。
 原生传输验证不等于真实第二台电脑的飞书验收。
+
+## MiniMax Code（Magician）
+
+`develop/hub` 和 `develop/worker` 都维护 `minimax-code` 适配器。
+Windows 已用 MiniMax Code CLI 0.8.2 验证 ACP 通路。先安装官方 CLI，并在实际
+运行 Agent 的电脑上登录。Windows 下为 profile 指定 Node 和 CLI 的 JavaScript
+入口，便于取消时直接控制 CLI 进程。桌面应用可以独立运行。
+
+```powershell
+# 按本机安装位置修改，并使用该 Bot 自己的数据目录和工作区。
+$env:LARK_CHANNEL_HOME = 'C:\profiles\magician'
+$env:LARK_CHANNEL_MINIMAX_BIN = (Get-Command node.exe).Source
+$env:LARK_CHANNEL_MINIMAX_ENTRY = 'C:\tools\mcode\node_modules\@minimax-ai\code\cli.js'
+$env:LARK_CHANNEL_MINIMAX_DATA_DIR = 'C:\profiles\magician\model'
+$env:MINIMAX_DATA_DIR = $env:LARK_CHANNEL_MINIMAX_DATA_DIR
+mcode login --region cn  # 国际账号使用 global。
+node .\dist\cli.js profile create magician --agent minimax-code --workspace C:\workspaces\magician
+```
+
+创建 profile 会把可执行文件和入口写入 `minimaxCode`。Pilot 的启动环境要保留
+`LARK_CHANNEL_HOME` 和 `LARK_CHANNEL_MINIMAX_DATA_DIR`。省略后者时，Bridge
+使用 profile 目录下的 `minimax-home`。登录 CLI 时，将 `MINIMAX_DATA_DIR`
+指向同一个目录。每个 Bot 各自使用模型数据目录、飞书应用、profile 和工作区。
+[MiniMax Code 官方安装与账号说明](https://github.com/MiniMax-AI/minimax-code/blob/main/docs/installation.md)
+
+在 Pilot 中添加 ID 为 `magician`、显示名为 `Magician` 的条目，启动参数为
+`run --profile magician --agent minimax-code`。单机 `role: all` 时，重启中央 Hub
+加载名单后再启动 Magician。部署到第二台电脑时，在中央 Pilot 将 Magician 登记为
+`runOnThisNode: false`，导出它的独立 Hub 凭据，再到第二台配置 `role: worker`。
+Worker 使用导出的中央 Hub 地址和租户键，并启动本机 Bridge。在执行电脑上单独安装、
+登录 MiniMax Code，并把 Magician 飞书应用绑定到本机的加密 profile。同一飞书应用
+只运行一份监听进程。
+
+飞书应用按协作群现有 Bot 对齐机器人能力、长连接消息事件、全量群消息和机器人间
+收发权限。把 Magician 添加到目标群，并在自己的 profile 中准入该群。启用
+`requireMentionInGroup` 时，群内仍要求真实 @。协作沿用 Hub 的 dispatch、
+上下文、委派、Worker 话题记忆和 Artifact 交付，飞书 CLI 使用 Magician 的 bot-only profile。
+
+| 能力 | MiniMax Code |
+| --- | --- |
+| 回复完成后续聊与新话题 | ACP 在同一 Bridge 会话范围和工作区恢复原生会话。需使用新上下文的协作轮次由 Hub 上下文和 Worker 话题记忆承接。 |
+| 运行中追问 | 符合条件的纯文本追问走 `mcode/session/steer`。原生确认表示当前任务已接收更新。 |
+| 取消、流式回复和图片 | ACP 取消、正文流式输出，支持 PNG/JPEG/GIF/WebP 图片。普通文件沿用 Bridge 工作区与交付路径。 |
+| 记忆整理 | 独立 lightweight 调用，关闭工具且不复用业务会话。 |
+| 交互问卷与桌面会话列表 | 支持普通聊天问答，以及恢复本作用域内的当前会话。MiniMax 原生问卷、工具交互审批、桌面和 CLI 历史选择器未接入飞书。 |
+| 本地工具权限 | 默认和上限均使用 `full`。当前 ACP 适配遇到工作区限写或只读会拒绝执行，MiniMax 的权限模式没有可验证的等价隔离。 |
+
+发布分支晋级与真实第二台电脑的飞书验收单独跟踪。Worker 自动化检查、本机 CLI 和
+飞书联调分别验证各自的链路。
 
 ## Claude Code
 

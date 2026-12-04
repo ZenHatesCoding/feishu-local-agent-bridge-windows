@@ -25,8 +25,8 @@ or Git.
 
 ## Agent Kinds
 
-`--agent` accepts exactly four kinds: `claude`, `codex`, `antigravity` and
-`deepseek-harness`. Any other value is rejected while the profile is resolved.
+`--agent` accepts `claude`, `codex`, `antigravity`,
+`deepseek-harness` and `minimax-code`. Any other value is rejected while the profile is resolved.
 Hermes is not one of them; it joins the same collaboration through its Hook
 (see [Hermes](#hermes)).
 
@@ -36,6 +36,7 @@ Hermes is not one of them; it joins the same collaboration through its Hook
 | `codex` | Codex CLI | `codex.binaryPath` from the profile | `codex exec --json --sandbox … -C <cwd> -` |
 | `antigravity` | Antigravity CLI (`agy`) | `antigravity.binaryPath` from the profile | `agy --input-format stream-json --output-format stream-json --print-timeout … --add-dir <cwd>` |
 | `deepseek-harness` | DeepSeek Harness | `deepseekHarness.binaryPath` (Node) plus `deepseekHarness.entryPath` | `node -e <bootstrap> <entryPath>`; the bootstrap imports the entry |
+| `minimax-code` | MiniMax Code | `minimaxCode.binaryPath` + `entryPath` | `mcode acp` |
 
 The binary environment variables are bootstrap inputs, not run-time switches:
 
@@ -114,7 +115,7 @@ desktop session. If a reliable headless generator or validator is unavailable,
 the Agent reports that missing capability instead of asking the user to finish
 the task on the computer.
 
-All four maintained Agent paths receive the same Hub-generated collaboration
+All maintained Agent paths receive the same Hub-generated collaboration
 prompt. The prompt names the local journal scope and the delegation and artifact
 commands, and carries no catalog of historical files. An Agent can run
 `collab-artifact.cmd resolve --task TASK --actor AGENT --name "EXACT_NAME"` for
@@ -139,6 +140,7 @@ not acquire this capability merely by updating their Agent clients.
 | Codex app-server (default business calls) | Yes | Same thread/turn, `turn/steer` |
 | DeepSeek Harness standard headless runner | Yes | Per-run Cordis bridge plugin calls the same Agent's `steer` |
 | Antigravity App Sidecar | Yes | `agentapi send-message` to the bound conversation |
+| MiniMax Code ACP | Yes | `mcode/session/steer` targets the active turn |
 | Claude Code | No | Existing queue unchanged |
 | Antigravity agy CLI | No | Existing one-shot transport unchanged |
 | Hermes Hook | Outside this bridge feature | Native gateway behavior unchanged |
@@ -171,6 +173,62 @@ final result. CLI mode does not inherit this capability.
 References: [Codex app-server](https://learn.chatgpt.com/docs/app-server),
 [Antigravity Sidecars](https://antigravity.google/docs/sidecars).
 Native transport verification is not second-PC Feishu acceptance.
+
+## MiniMax Code (Magician)
+
+The `minimax-code` adapter is maintained on `develop/hub` and `develop/worker`.
+The Windows integration was verified with MiniMax Code CLI 0.8.2 over ACP.
+Install the official CLI with a Node.js version it supports, then sign in on
+the machine that will execute the agent. On Windows, point the profile at
+Node and the installed package's JavaScript entry so cancellation targets the
+actual CLI process. The desktop app can stay open independently.
+
+```powershell
+# Point these at your local installation and choose private data/workspace paths.
+$env:LARK_CHANNEL_HOME = 'C:\profiles\magician'
+$env:LARK_CHANNEL_MINIMAX_BIN = (Get-Command node.exe).Source
+$env:LARK_CHANNEL_MINIMAX_ENTRY = 'C:\tools\mcode\node_modules\@minimax-ai\code\cli.js'
+$env:LARK_CHANNEL_MINIMAX_DATA_DIR = 'C:\profiles\magician\model'
+$env:MINIMAX_DATA_DIR = $env:LARK_CHANNEL_MINIMAX_DATA_DIR
+mcode login --region cn  # Use global for an international account.
+node .\dist\cli.js profile create magician --agent minimax-code --workspace C:\workspaces\magician
+```
+
+Profile creation saves the executable and entry in `minimaxCode`. Keep
+`LARK_CHANNEL_HOME` and `LARK_CHANNEL_MINIMAX_DATA_DIR` in the Pilot launch environment.
+Without the data-dir override, the bridge uses `minimax-home` inside the profile.
+Set `MINIMAX_DATA_DIR` to that same directory when signing in. Use a different
+model data directory, bot app, profile and workspace for each bot.
+[MiniMax Code installation and account guide](https://github.com/MiniMax-AI/minimax-code/blob/main/docs/installation.md)
+
+Add a Pilot entry with stable ID `magician`, display name `Magician` and launch
+arguments `run --profile magician --agent minimax-code`. In `role: all`,
+restart the central Hub to load the roster, then start Magician. To run on a
+second PC, register Magician on the central Pilot with `runOnThisNode: false`,
+export its own Hub credential, then configure it on the second PC with
+`role: worker`. The Worker uses the central Hub URL and tenant key from that
+export and starts its local Bridge. Install and log in to MiniMax Code locally
+on that PC and bind the Magician Feishu app to a local encrypted profile. Only
+one listener should use the Magician app at a time.
+
+Match the other participating apps' bot capabilities, persistent message event,
+group message observation and bot-to-bot delivery settings. Add Magician to
+the target group and allow it on the Magician profile. The group still requires
+a real mention when `requireMentionInGroup` is enabled. Collaboration inherits
+Hub dispatch, context, delegation, worker topic memory and Artifact delivery
+with the local bot-only Feishu profile.
+
+| Capability | MiniMax Code |
+| --- | --- |
+| Normal follow-up and new topics | ACP resumes the native session for the same bridge scope and working directory. Collaboration turns that require fresh context use Hub context and the worker's topic memory. |
+| Text while a turn is running | Eligible text updates use `mcode/session/steer`. Approval means the active native turn accepted the input. |
+| Cancellation, streamed replies and images | ACP cancel, assistant text chunks, and PNG/JPEG/GIF/WebP image blocks. Files and tool calls use the standard bridge workspace and delivery paths. |
+| Memory maintenance | A one-shot lightweight run has no tools or business-session reuse. |
+| Interactive questionnaire and desktop session picker | The bridge supports ordinary chat questions and resume of the current scoped session. It has no Feishu UI for MiniMax's native questionnaires, terminal approvals, desktop or CLI session history picker. |
+| Local tool access | Use `full` for both default and maximum. ACP currently rejects restricted workspace/read-only business runs because the bridge cannot map them to equivalent MiniMax sandbox guarantees. |
+
+Release promotion and second-PC Feishu acceptance are tracked separately from
+the automated Worker checks and the local CLI/Feishu smoke tests.
 
 ## Claude Code
 
