@@ -8,6 +8,7 @@ import {
   createBootstrapAntigravityConfig,
   createBootstrapCodexConfig,
   createBootstrapProfileConfig,
+  miniMaxExecutableConfig,
   resolveBootstrapWorkspace,
 } from '../cli/profile-bootstrap';
 import { promptPassword } from '../cli/prompt';
@@ -89,6 +90,9 @@ export function createRuntimeProfileConfig(
 ): ProfileConfig {
   return createDefaultProfileConfig({
     ...input,
+    ...(input.agentKind === 'minimax-code'
+      ? { minimaxCode: input.minimaxCode ?? miniMaxExecutableConfig() }
+      : {}),
     ...(input.agentKind === 'codex'
       ? { codex: input.codex ?? { binaryPath: process.env.LARK_CHANNEL_CODEX_BIN ?? 'codex' } }
       : {}),
@@ -590,7 +594,7 @@ function formatAmbiguousAgentSelectionError(
 ): string {
   const lines = detected.map((agent) => `  - ${agent.kind}: ${agent.binaryPath}`);
   return [
-    '检测到多个本地 agent，请使用 --agent <claude|codex|antigravity|deepseek-harness> 指定要初始化哪一个。',
+    '检测到多个本地 agent，请使用 --agent <claude|codex|antigravity|deepseek-harness|minimax-code> 指定要初始化哪一个。',
     '已检测到：',
     ...lines,
   ].join('\n');
