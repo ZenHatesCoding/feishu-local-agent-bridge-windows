@@ -13,7 +13,12 @@ import {
   type PermissionSource,
 } from './permissions';
 
-export type AgentKind = 'claude' | 'codex' | 'antigravity' | 'deepseek-harness';
+export const AGENT_KINDS = ['claude', 'codex', 'antigravity', 'deepseek-harness', 'minimax-code'] as const;
+export type AgentKind = (typeof AGENT_KINDS)[number];
+
+export function isAgentKind(value: unknown): value is AgentKind {
+  return AGENT_KINDS.some(kind => kind === value);
+}
 export type SandboxMode = CodexSandboxMode;
 export type { AccessMode, PermissionConfig, PermissionSource };
 
@@ -55,6 +60,11 @@ export interface AntigravityConfig {
   printTimeout?: string;
   dangerouslySkipPermissions?: boolean;
   sandbox?: boolean;
+}
+
+export interface MiniMaxCodeConfig {
+  binaryPath: string;
+  entryPath?: string;
 }
 
 export interface DeepSeekHarnessConfig {
@@ -110,6 +120,7 @@ export interface ProfileConfig {
   codex?: CodexConfig;
   antigravity?: AntigravityConfig;
   deepseekHarness?: DeepSeekHarnessConfig;
+  minimaxCode?: MiniMaxCodeConfig;
   attachments: AttachmentConfig;
   comments: CommentConfig;
   larkCli: LarkCliConfig;
@@ -138,6 +149,7 @@ export interface CreateDefaultProfileConfigInput {
   codex?: CodexConfig;
   antigravity?: AntigravityConfig;
   deepseekHarness?: DeepSeekHarnessConfig;
+  minimaxCode?: MiniMaxCodeConfig;
   secrets?: SecretsConfig;
 }
 
@@ -174,6 +186,7 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
     codex?: CodexConfig & { flags?: unknown };
     antigravity?: AntigravityConfig;
     deepseekHarness?: DeepSeekHarnessConfig;
+    minimaxCode?: MiniMaxCodeConfig;
     attachments?: Partial<AttachmentConfig>;
     comments?: unknown;
     larkCli?: unknown;
@@ -182,8 +195,8 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
   if (raw.schemaVersion !== 2) {
     throw new Error('profile schemaVersion must be 2');
   }
-  if (raw.agentKind !== 'claude' && raw.agentKind !== 'codex' && raw.agentKind !== 'antigravity' && raw.agentKind !== 'deepseek-harness') {
-    throw new Error('agentKind must be claude, codex, antigravity, or deepseek-harness');
+  if (!isAgentKind(raw.agentKind)) {
+    throw new Error('invalid agentKind: ' + AGENT_KINDS.join(', '));
   }
   const accounts = normalizeAccounts(raw.accounts);
   if (raw.agentKind === 'codex' && !raw.codex) {
@@ -191,6 +204,9 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
   }
   if (raw.agentKind === 'antigravity' && !raw.antigravity) {
     throw new Error('antigravity profile requires antigravity configuration');
+  }
+  if (raw.agentKind === 'minimax-code' && !raw.minimaxCode) {
+    throw new Error('minimax-code profile requires minimaxCode.binaryPath');
   }
   if (raw.agentKind === 'deepseek-harness' && !raw.deepseekHarness) {
     throw new Error('deepseek-harness profile requires deepseekHarness configuration');
@@ -223,6 +239,7 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
     permissionSource,
     ...(raw.codex ? { codex: normalizeCodex(raw.codex) } : {}),
     ...(raw.antigravity ? { antigravity: normalizeAntigravity(raw.antigravity) } : {}),
+    ...(raw.minimaxCode ? { minimaxCode: normalizeMiniMaxCode(raw.minimaxCode) } : {}),
     ...(raw.deepseekHarness ? { deepseekHarness: normalizeDeepSeekHarness(raw.deepseekHarness) } : {}),
     attachments: {
       maxCount: numberOr(raw.attachments?.maxCount, 10),
@@ -235,6 +252,16 @@ export function normalizeProfileConfig(input: unknown): ProfileConfig {
     comments,
     larkCli,
   };
+}
+
+function normalizeMiniMaxCode(input: MiniMaxCodeConfig): MiniMaxCodeConfig {
+  if (typeof input.binaryPath !== 'string' || !input.binaryPath.trim()) {
+    throw new Error('minimaxCode.binaryPath is required');
+  }
+  if (input.entryPath !== undefined && (typeof input.entryPath !== 'string' || !input.entryPath.trim())) {
+    throw new Error('minimaxCode.entryPath must be a non-empty path');
+  }
+  return { binaryPath: input.binaryPath, ...(input.entryPath ? { entryPath: input.entryPath } : {}) };
 }
 
 function normalizeDeepSeekHarness(input: DeepSeekHarnessConfig): DeepSeekHarnessConfig {

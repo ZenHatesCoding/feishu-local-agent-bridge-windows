@@ -1,6 +1,7 @@
+import { isAgentKind } from '../config/profile-schema';
 import { spawnProcess } from '../platform/spawn';
 
-export type LocalAgentId = 'claude' | 'codex' | 'antigravity' | 'deepseek-harness';
+export type LocalAgentId = import('../config/profile-schema').AgentKind;
 
 export type AgentPreflightErrorCode =
   | 'agent-binary-not-found'
@@ -279,7 +280,7 @@ export function isAgentPreflightDiagnostic(input: unknown): input is AgentPrefli
   return (
     typeof raw.code === 'string' &&
     raw.code.startsWith('agent-') &&
-    (raw.agentId === 'claude' || raw.agentId === 'codex' || raw.agentId === 'antigravity' || raw.agentId === 'deepseek-harness') &&
+    isAgentKind(raw.agentId) &&
     typeof raw.agentName === 'string' &&
     typeof raw.command === 'string'
   );

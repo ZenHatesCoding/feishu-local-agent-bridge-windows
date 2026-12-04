@@ -1,3 +1,4 @@
+import { isAgentKind } from '../config/profile-schema';
 import { readFile } from 'node:fs/promises';
 import { writeFileAtomic } from '../platform/atomic-write';
 import { paths } from '../config/paths';
@@ -194,7 +195,7 @@ function normalizeEntry(input: unknown): SessionCatalogEntry | undefined {
   if (
     typeof raw.key !== 'string' ||
     typeof raw.scopeId !== 'string' ||
-    (raw.agentId !== 'claude' && raw.agentId !== 'codex' && raw.agentId !== 'antigravity' && raw.agentId !== 'deepseek-harness') ||
+    !isAgentKind(raw.agentId) ||
     typeof raw.cwdRealpath !== 'string' ||
     typeof raw.policyFingerprint !== 'string' ||
     (raw.status !== 'active' && raw.status !== 'archived') ||
@@ -227,15 +228,16 @@ function matchesIdentity(entry: SessionCatalogEntry, input: SessionCatalogIdenti
 }
 
 function isValidAgentEntry(entry: SessionCatalogEntry): boolean {
-  if (entry.agentId === 'claude') return Boolean(entry.sessionId) && !entry.threadId;
+  if (entry.agentId === 'claude' || entry.agentId === 'minimax-code') return Boolean(entry.sessionId) && !entry.threadId;
   if (entry.agentId === 'antigravity' || entry.agentId === 'deepseek-harness') return !entry.sessionId && !entry.threadId;
   return Boolean(entry.threadId) && !entry.sessionId;
 }
 
 function assertAgentIdentity(input: UpsertSessionCatalogInput): void {
-  if (input.agentId === 'claude') {
+  if (input.agentId === 'claude' || input.agentId === 'minimax-code') {
     if (!input.sessionId || input.threadId) {
-      throw new Error('Claude catalog entries require sessionId and must not include threadId');
+      const agent = input.agentId === 'claude' ? 'Claude' : 'MiniMax Code';
+      throw new Error(agent + ' catalog entries require sessionId and must not include threadId');
     }
     return;
   }

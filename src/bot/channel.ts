@@ -8,7 +8,7 @@ import type {
 import { createLarkChannel } from '@larksuite/channel';
 import { hasGroupMsgScope } from './app-scope';
 import { dirname, join } from 'node:path';
-import { antigravityCapability, claudeCapability, codexCapability, deepSeekHarnessCapability, effectiveReplyMode } from '../agent/capability';
+import { capabilityForProfile, effectiveReplyMode } from '../agent/capability';
 import {
   buildAgentPrompt,
   type BridgePromptInteractiveCard,
@@ -909,14 +909,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     actorId: firstMsg.senderId,
     ...(threadId ? { threadId } : {}),
   };
-  const capability =
-    controls.profileConfig.agentKind === 'codex'
-      ? codexCapability(controls.profileConfig)
-      : controls.profileConfig.agentKind === 'antigravity'
-        ? antigravityCapability(controls.profileConfig)
-        : controls.profileConfig.agentKind === 'deepseek-harness'
-          ? deepSeekHarnessCapability(controls.profileConfig)
-        : claudeCapability(controls.profileConfig);
+  const capability = capabilityForProfile(controls.profileConfig);
   let flow: Awaited<ReturnType<typeof startRunFlow>>;
   try {
     flow = await startRunFlow({
