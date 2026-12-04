@@ -236,14 +236,17 @@ describe('profile runtime resolver', () => {
     const claude = await writeExecutable(bin, 'claude');
     const codex = await writeExecutable(bin, 'codex');
     const antigravity = await writeExecutable(bin, 'agy');
+    const miniMax = await writeExecutable(bin, 'mcode');
     const oldPath = process.env.PATH;
     const oldClaude = process.env.LARK_CHANNEL_CLAUDE_BIN;
     const oldCodex = process.env.LARK_CHANNEL_CODEX_BIN;
     const oldAntigravity = process.env.LARK_CHANNEL_ANTIGRAVITY_BIN;
+    const oldMiniMax = process.env.LARK_CHANNEL_MINIMAX_BIN;
     process.env.PATH = bin;
     delete process.env.LARK_CHANNEL_CLAUDE_BIN;
     delete process.env.LARK_CHANNEL_CODEX_BIN;
     process.env.LARK_CHANNEL_ANTIGRAVITY_BIN = antigravity;
+    process.env.LARK_CHANNEL_MINIMAX_BIN = miniMax;
 
     try {
       let error: Error | undefined;
@@ -267,7 +270,8 @@ describe('profile runtime resolver', () => {
       expect(message).toContain(codex);
       expect(message).toContain('antigravity');
       expect(message).toContain(antigravity);
-      expect(message).toContain('--agent <claude|codex|antigravity|deepseek-harness>');
+      expect(message).toContain(miniMax);
+      expect(message).toContain('--agent <claude|codex|antigravity|deepseek-harness|minimax-code>');
     } finally {
       process.env.PATH = oldPath;
       if (oldClaude === undefined) {
@@ -285,6 +289,8 @@ describe('profile runtime resolver', () => {
       } else {
         process.env.LARK_CHANNEL_ANTIGRAVITY_BIN = oldAntigravity;
       }
+      if (oldMiniMax === undefined) delete process.env.LARK_CHANNEL_MINIMAX_BIN;
+      else process.env.LARK_CHANNEL_MINIMAX_BIN = oldMiniMax;
     }
   });
 
