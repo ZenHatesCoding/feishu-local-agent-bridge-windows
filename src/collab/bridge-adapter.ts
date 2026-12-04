@@ -143,7 +143,11 @@ export class BridgeCollaborationAdapter {
         ...(msg.senderName ? { name: msg.senderName } : {}),
       },
       content: msg.content || '(empty message)',
-      targetAgentIds: actorType === 'human' ? this.observedHumanTargets(msg) : [],
+      // An unmentioned observer records the message. The mentioned bridge adds
+      // routing when its own delivery arrives, using the same Feishu message ID.
+      targetAgentIds: actorType === 'human' && msg.mentionedBot && !options.observeOnly
+        ? this.observedHumanTargets(msg)
+        : [],
     });
 
     if (options.observeOnly) return { managed: true, respond: false, taskId: result.task.id, reason: 'observed without execution' };
