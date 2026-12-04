@@ -1,6 +1,6 @@
 # Windows 飞书本地 Agent 桥接
 
-把 Claude Code、Codex、Google Antigravity、DeepSeek Harness 和 Hermes 接入
+把 Claude Code、Codex、Google Antigravity、DeepSeek Harness、MiniMax Code 和 Hermes 接入
 飞书/Lark，可以各自作为独立机器人，也可以在任何获准群聊或话题里像团队一样协作。
 
 [English README](./README.md)
@@ -41,6 +41,7 @@ profile 和对应 Agent 登录。Hermes 保留原安装，通过可移除的项�
 | Codex | 原生 `codex` 适配器 | 已安装并登录 Codex CLI |
 | Google Antigravity | `antigravity`：客户端 Sidecar 或 agy CLI | 已登录的客户端项目或交互终端 `agy` 登录 |
 | DeepSeek Harness | 独立 `deepseek-harness` 适配器 | Node.js 22+，Harness CLI 已构建 |
+| MiniMax Code | `minimax-code`（ACP） | 已登录的 MCode CLI，见 [Magician 接入](./docs/AGENT_BRIDGES.zh-CN.md#minimax-codemagician) |
 | Hermes | 隔离协作 Hook | 使用既有 Hermes，绝不重装 |
 
 ## 独立使用或协作使用

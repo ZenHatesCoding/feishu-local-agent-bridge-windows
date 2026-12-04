@@ -1,6 +1,6 @@
 # Feishu Local Agent Bridge for Windows
 
-Connect Claude Code, Codex, Google Antigravity, DeepSeek Harness and Hermes to
+Connect Claude Code, Codex, Google Antigravity, DeepSeek Harness, MiniMax Code and Hermes to
 Feishu/Lark, either as independent bots or as a team collaborating in any admitted group or topic.
 
 [中文说明](./README.zh.md)
@@ -44,6 +44,7 @@ Exact setup for each agent: [Agent bridge guide](./docs/AGENT_BRIDGES.md).
 | Codex | Native `codex` adapter | Installed and logged-in Codex CLI |
 | Google Antigravity | `antigravity`: App Sidecar or agy CLI | Signed-in App project or interactive `agy` login |
 | DeepSeek Harness | Independent `deepseek-harness` adapter | Node.js 22+ and built Harness CLI |
+| MiniMax Code | `minimax-code` (ACP) | Signed-in MCode CLI. See [Magician setup](./docs/AGENT_BRIDGES.md#minimax-code-magician). |
 | Hermes | Isolated collaboration Hook | Existing Hermes installation; never reinstalled |
 
 ## Independent Or Collaborative
