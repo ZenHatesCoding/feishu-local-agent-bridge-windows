@@ -132,9 +132,11 @@ function toolEnvironment(parent, bound) {
   for (const key of Object.keys(env)) if (/^ANTIGRAVITY_|^LARK_|^LARKSUITE_/i.test(key)) delete env[key];
   return { ...env, ...bound };
 }
-function submissionArgs(request, prompt, memoryModel = 'flash_lite') {
+function submissionArgs(request, prompt, memoryModel = 'flash_lite', businessModel = '') {
   if (!['flash_lite', 'flash', 'pro'].includes(memoryModel)) throw Error('Unsupported App memory model tier');
-  return ['new-conversation', ...(request.memoryMode ? ['--model=' + memoryModel] : []), '--title=Feishu worker ' + request.runId.slice(0, 8), prompt];
+  if (businessModel && !/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(businessModel)) throw Error('Invalid App business model ID');
+  const model = request.memoryMode ? memoryModel : businessModel;
+  return ['new-conversation', ...(model ? ['--model=' + model] : []), '--title=Feishu worker ' + request.runId.slice(0, 8), prompt];
 }
 module.exports = { json, save, jobPath, emit, cancelled, resolveJob, finalResponse, hook, toolEnvironment, submissionArgs };
 if (require.main === module) {

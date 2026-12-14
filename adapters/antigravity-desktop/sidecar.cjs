@@ -81,11 +81,30 @@ async function start(id) {
     save(path.join(dir, 'claimed.json'), { at: Date.now() });
     const marker = `FEISHU_DESKTOP_RUN:${id}:${request.nonce}`;
     const prompt = `${marker}\nThis is an authorized, unattended Feishu bridge run. Work in ${request.cwd}. Do not repeat the binding marker in your reply. Never wait for App questions or approval dialogs; explain required information or approval in a final answer instead.\n${request.prompt}`;
-    const result = await api(submissionArgs(request, prompt, process.env.LARK_ANTIGRAVITY_MEMORY_MODEL || 'flash_lite'));
-    const conversationId = result.response?.newConversation?.conversationId;
-    if (!/^[a-f0-9-]{36}$/i.test(conversationId || '')) throw Error('Missing desktop conversation ID');
-    save(path.join(root, 'conversations', conversationId + '.json'), { runId: id, nonce: request.nonce });
-    save(path.join(dir, 'conversation.json'), { conversationId });
+    const bind = conversationId => {
+      if (!/^[a-f0-9-]{36}$/i.test(conversationId || '')) throw Error('Missing desktop conversation ID');
+      save(path.join(root, 'conversations', conversationId + '.json'), { runId: id, nonce: request.nonce });
+      return true;
+    };
+    const mode = process.env.LARK_ANTIGRAVITY_DESKTOP_ORCHESTRATOR;
+    const businessModel = process.env.LARK_ANTIGRAVITY_DESKTOP_MODEL;
+    const requireOrchestrator = mode === '1';
+    let conversationId = null;
+    if (!request.memoryMode && (requireOrchestrator || (mode !== '0' && !businessModel))) {
+      const { startOrchestratedRun } = require('./app-orchestrator.cjs');
+      conversationId = await startOrchestratedRun(
+        'Feishu worker ' + id.slice(0, 8), prompt,
+        conversation => !cancelled(dir, request) && bind(conversation), requireOrchestrator,
+      );
+    }
+    // A missing role pair in automatic mode uses the ordinary App model selection.
+    // An interrupted or failed Orchestrator submission must never be retried here.
+    if (conversationId === null) {
+      const result = await api(submissionArgs(request, prompt, process.env.LARK_ANTIGRAVITY_MEMORY_MODEL || 'flash_lite', businessModel));
+      conversationId = result.response?.newConversation?.conversationId;
+      bind(conversationId);
+    }
+    if (conversationId) save(path.join(dir, 'conversation.json'), { conversationId });
   } catch (error) { save(path.join(dir, 'result.json'), { type: 'error', reason: 'failed', message: String(error.message).slice(0, 500) }); }
   finally { active.delete(id); }
 }

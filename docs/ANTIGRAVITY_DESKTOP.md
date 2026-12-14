@@ -44,7 +44,20 @@ IPC read/parse failures end the affected run with an explicit error. Lease-write
 failures are contained inside the timer, stop renewal and fence the run; they
 do not become unhandled exceptions that crash the entire bridge. If writing a
 cancellation file also fails, the Sidecar's lease-expiry boundary still applies.
-The App selects the model; per-run CLI model overrides are rejected explicitly.
+When both roles are selected under App Settings > Models > Orchestrator
+Settings, the Sidecar follows them by default. Each new business conversation
+reads the latest selections and submits one prompt. The App hands work from the
+planner to the executor when needed. A settings change applies to the next
+conversation without a Worker restart.
+
+If either role is unset, the App's ordinary agentapi model selection applies.
+Use the installer's `-FollowAppOrchestrator` switch to require both roles and
+surface a configuration error if one is missing. Use
+`-FollowAppOrchestrator:$false` to use ordinary model selection for that
+Sidecar, or `-BusinessModel <id>` to choose a specific standalone model.
+`-BusinessModel ''` restores automatic selection. Reinstalling without these
+options preserves the existing Sidecar choice. Per-run CLI model overrides
+are rejected.
 Memory synthesis alone uses the agentapi flash_lite tier by default to avoid inheriting
 a slow business-model setting. The installer accepts MemoryModel=flash_lite/flash/pro.
 CLI project, print timeout and skip-permission flags do not control App execution.
@@ -52,6 +65,8 @@ CLI project, print timeout and skip-permission flags do not control App executio
 ## Execution and boundaries
 
 Each bridge run creates one new App conversation with a private random binding.
+In Orchestrator mode the Sidecar uses the authenticated local App API and
+records the Hook binding before submitting the first prompt.
 The Sidecar accepts work only within its configured project workspace (memory
 synthesis is data-only and denies every tool). The current Hub dispatch and
 memory binding remain per-run. The deterministic Hub protocol is unchanged.

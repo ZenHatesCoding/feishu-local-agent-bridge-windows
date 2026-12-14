@@ -36,7 +36,17 @@ agentapi 和生命周期 Hook。业务执行和话题记忆整理都不会启动
 
 独立启动时，也可以在 bridge profile 中设置 antigravity.transport=desktop 和 antigravity.desktopRoot。
 agentKind 仍为 antigravity。等待 DesktopRoot/heartbeat.json 持续更新，构建 bridge，
-再只重启这个 Worker。模型由客户端选择；每轮 CLI 模型覆盖会明确拒绝。
+再只重启这个 Worker。
+
+在桌面端「设置 > 模型 > 编排设置」中选好编排和执行两个角色后，Sidecar 默认跟随
+这组设置。每次新建业务会话时读取最新选择，只提交一次请求，由客户端在需要时
+把任务从编排模型交给执行模型。更改角色将在下一次新建会话时生效，无需重启 Worker。
+
+任一角色未设置时，使用客户端 agentapi 的常规模型选择。安装时可用
+`-FollowAppOrchestrator` 强制要求设置两个角色，缺少时会给出配置错误。用
+`-FollowAppOrchestrator:$false` 恢复该 Sidecar 的常规模型选择，或用
+`-BusinessModel <id>` 选用单个模型。`-BusinessModel ''` 恢复自动选择。
+重装时省略这些选项会保留已有的 Sidecar 选择。每轮 CLI 模型覆盖会明确拒绝。
 IPC 读取/解析失败只让本轮明确失败；租约定时写入失败由定时器内部捕获，停止续租并隔离本轮，
 不会作为未捕获异常使整个 bridge 崩溃。取消文件也写不进去时，仍由 Sidecar 的租约过期边界阻止后续工具。
 只有记忆整理默认使用 agentapi 的 flash_lite 档位，避免继承耗时较长的业务模型配置；
@@ -46,6 +56,8 @@ CLI 的 project、printTimeout 和跳过权限参数不控制客户端执行。
 ## 执行与边界
 
 每次 bridge 运行创建一个新的客户端会话，使用私有随机绑定。
+在原生编排模式下，Sidecar 通过客户端已认证的本地 API 提交任务，先记录 Hook 绑定，
+再提交第一条任务消息。
 Sidecar 只接收其绑定项目工作区内的工作；记忆整理为纯数据任务，所有工具均被 Hook 拒绝。
 当前 Hub dispatch 和记忆绑定仍逐轮传递，确定性的 Hub 协议不变。
 

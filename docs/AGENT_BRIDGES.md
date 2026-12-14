@@ -320,6 +320,10 @@ threads of the same working directory.
 
 ## Google Antigravity
 
+The App Sidecar follows the App's configured Orchestrator and Executor on each
+new business conversation when both roles are selected. The standalone `agy`
+transport uses its own CLI settings and model overrides.
+
 Two explicit transports are supported: agy CLI and the App Sidecar.
 For execution in a signed-in desktop project, see the [App Worker guide](./ANTIGRAVITY_DESKTOP.md).
 Desktop mode never falls back to CLI. The following section describes CLI mode.
