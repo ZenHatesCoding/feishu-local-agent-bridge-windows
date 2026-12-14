@@ -3,9 +3,12 @@ param(
   [Parameter(Mandatory=$true)][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$ProjectId,
   [Parameter(Mandatory=$true)][string]$WorkspaceRoot,
   [Parameter(Mandatory=$true)][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$SidecarId,
-  [ValidateSet('flash_lite','flash','pro')][string]$MemoryModel = 'flash_lite'
+  [ValidateSet('flash_lite','flash','pro')][string]$MemoryModel = 'flash_lite',
+  [ValidatePattern('^$|^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$')][string]$BusinessModel,
+  [switch]$FollowAppOrchestrator
 )
 $ErrorActionPreference = 'Stop'
+if ($FollowAppOrchestrator -and $BusinessModel) { throw 'FollowAppOrchestrator and BusinessModel cannot be set together.' }
 $DesktopRoot = [IO.Path]::GetFullPath($DesktopRoot)
 $WorkspaceRoot = [IO.Path]::GetFullPath($WorkspaceRoot)
 if (!(Test-Path -LiteralPath $WorkspaceRoot -PathType Container)) { throw 'WorkspaceRoot must be an existing directory in the selected App project.' }
@@ -29,6 +32,7 @@ $workerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 if ($LASTEXITCODE -ne 0) { throw 'Cannot protect the desktop runtime directory ACL.' }
 Copy-Item -LiteralPath (Join-Path $assets 'core.cjs') -Destination $target -Force
 Copy-Item -LiteralPath (Join-Path $assets 'sidecar.cjs') -Destination $target -Force
+Copy-Item -LiteralPath (Join-Path $assets 'app-orchestrator.cjs') -Destination $target -Force
 $nodePath = (Get-Command node -ErrorAction Stop).Source
 $utf8 = [Text.UTF8Encoding]::new($false)
 $backupDir = Join-Path $DesktopRoot ('backups/' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))
@@ -42,7 +46,19 @@ $config.sidecars | Add-Member -NotePropertyName $SidecarId -NotePropertyValue ([
 $sidecarDir = Join-Path $customization ('sidecars/' + $SidecarId)
 New-Item -ItemType Directory -Path $sidecarDir -Force | Out-Null
 $sidecar = @{command=$nodePath;args=@((Join-Path $target 'sidecar.cjs'));env=@{LARK_ANTIGRAVITY_DESKTOP_ROOT=$DesktopRoot;LARK_ANTIGRAVITY_WORKSPACE_ROOT=$WorkspaceRoot;LARK_ANTIGRAVITY_MEMORY_MODEL=$MemoryModel};restart_policy='on-failure';display_name='Feishu Worker desktop bridge';description='Runs authorized Feishu tasks in this App project'}
-[IO.File]::WriteAllText((Join-Path $sidecarDir 'sidecar.json'),($sidecar|ConvertTo-Json -Depth 10),$utf8)
+$sidecarPath = Join-Path $sidecarDir 'sidecar.json'
+$orchestratorMode = ''
+if (!$PSBoundParameters.ContainsKey('BusinessModel') -and (Test-Path -LiteralPath $sidecarPath)) {
+  $currentSidecar = Get-Content -LiteralPath $sidecarPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  $BusinessModel = $currentSidecar.env.LARK_ANTIGRAVITY_DESKTOP_MODEL
+  $orchestratorMode = $currentSidecar.env.LARK_ANTIGRAVITY_DESKTOP_ORCHESTRATOR
+}
+if ($PSBoundParameters.ContainsKey('FollowAppOrchestrator')) {
+  $orchestratorMode = if ($FollowAppOrchestrator) { '1' } else { '0' }
+}
+if ($orchestratorMode) { $sidecar.env.LARK_ANTIGRAVITY_DESKTOP_ORCHESTRATOR = $orchestratorMode }
+if ($BusinessModel -and $orchestratorMode -ne '1') { $sidecar.env.LARK_ANTIGRAVITY_DESKTOP_MODEL = $BusinessModel }
+[IO.File]::WriteAllText($sidecarPath,($sidecar|ConvertTo-Json -Depth 10),$utf8)
 $hooks = if (Test-Path -LiteralPath $hooksPath) { Get-Content -LiteralPath $hooksPath -Raw -Encoding UTF8 | ConvertFrom-Json } else { [pscustomobject]@{} }
 $definition = [ordered]@{enabled=$true}
 foreach ($event in @('SessionStart','PreInvocation','PostInvocation','PreToolUse','PostToolUse','Stop')) {

@@ -11,6 +11,57 @@ const root = () => { const dir = mkdtempSync(join(tmpdir(), 'desktop-contract-')
 function ready(dir: string) { writeFileSync(join(dir, 'heartbeat.json'), JSON.stringify({ at: Date.now(), transport: 'antigravity-app' })); }
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 describe('Antigravity App transport', () => {
+  it('reads both App roles for each run and binds before sending a single prompt', async () => {
+    const { startOrchestratedRun } = createRequire(import.meta.url)(resolve('adapters/antigravity-desktop/app-orchestrator.cjs'));
+    const dir = root();
+    const config = join(dir, '.gemini/config/config.json');
+    const conversationId = '12345678-1234-1234-1234-123456789abc';
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let binding = '';
+    vi.stubEnv('USERPROFILE', dir);
+    vi.stubEnv('ANTIGRAVITY_LS_ADDRESS', '127.0.0.1:54321');
+    vi.stubEnv('ANTIGRAVITY_CSRF_TOKEN', 'fixture-token');
+    vi.stubEnv('ANTIGRAVITY_PROJECT_ID', 'fixture-project');
+    vi.stubGlobal('fetch', async (url: string, request: RequestInit) => {
+      calls.push({ url, body: JSON.parse(String(request.body)) });
+      if (url.endsWith('/CreateConversation')) {
+        expect(request.redirect).toBe('error');
+        return Response.json({ conversation: { id: conversationId } });
+      }
+      expect(binding).toBe(conversationId);
+      return Response.json({});
+    });
+    const bind = (id: string) => { binding = id; return true; };
+    try {
+      core.save(config, { userSettings: { orchestratorModel: 'MODEL_TEST_A', orchestratorExecutorModel: 'MODEL_TEST_B' } });
+      await expect(startOrchestratedRun('Worker', 'first task', bind)).resolves.toBe(conversationId);
+      expect(calls).toHaveLength(2);
+      expect(calls[0]?.body).toEqual({ title: 'Worker', projectId: 'fixture-project' });
+      expect(calls[1]).toMatchObject({ url: expect.stringContaining('/SendUserCascadeMessage'), body: {
+        cascadeId: conversationId, items: [{ text: 'first task' }],
+        cascadeConfig: { plannerConfig: { planModel: 'MODEL_TEST_A', planExecuteConfig: { executionModel: 'MODEL_TEST_B' } } },
+      } });
+
+      binding = '';
+      core.save(config, { userSettings: { orchestratorModel: 'MODEL_TEST_C', orchestratorExecutorModel: 'MODEL_TEST_D' } });
+      await expect(startOrchestratedRun('Worker', 'next task', bind)).resolves.toBe(conversationId);
+      expect(calls).toHaveLength(4);
+      expect(calls[3]?.body).toMatchObject({ items: [{ text: 'next task' }],
+        cascadeConfig: { plannerConfig: { planModel: 'MODEL_TEST_C', planExecuteConfig: { executionModel: 'MODEL_TEST_D' } } },
+      });
+
+      await expect(startOrchestratedRun('Worker', 'cancelled task', () => false)).resolves.toBeUndefined();
+      expect(calls).toHaveLength(5);
+      core.save(config, { userSettings: { orchestratorModel: 'MODEL_TEST_C' } });
+      await expect(startOrchestratedRun('Worker', 'unconfigured task', bind)).resolves.toBeNull();
+      await expect(startOrchestratedRun('Worker', 'required orchestration', bind, true)).rejects.toThrow('Set both');
+      expect(calls).toHaveLength(5);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('does not replay an update claimed before a Sidecar restart', async () => {
     const dir = root(); ready(dir);
     const run = new AntigravityDesktopAdapter(dir).run({ runId: 'claimed-input', cwd: dir, prompt: 'OLD' });
@@ -139,6 +190,8 @@ describe('App named hooks', () => {
   it('uses a bounded maintenance tier without overriding the App model for business tasks', () => {
     expect(core.submissionArgs({ runId: 'test', memoryMode: true }, 'data')).toContain('--model=flash_lite');
     expect(core.submissionArgs({ runId: 'test', memoryMode: false }, 'task').some((arg: string) => arg.startsWith('--model='))).toBe(false);
+    expect(core.submissionArgs({ runId: 'test', memoryMode: false }, 'task', 'flash_lite', 'gemini-4-neon-high')).toContain('--model=gemini-4-neon-high');
+    expect(core.submissionArgs({ runId: 'test', memoryMode: true }, 'data', 'flash_lite', 'gemini-4-neon-high')).toContain('--model=flash_lite');
     expect(() => core.submissionArgs({ runId: 'test', memoryMode: true }, 'data', 'invalid')).toThrow();
   });
   it('does not export App authentication or another ambient bot identity to tools', () => {

@@ -189,6 +189,10 @@ node .\dist\cli.js run --profile codex --agent codex --workspace C:\workspaces\c
 
 ## Google Antigravity
 
+The App Sidecar follows the App's configured Orchestrator and Executor on each
+new business conversation when both roles are selected. The standalone `agy`
+transport uses its own CLI settings and model overrides.
+
 Two explicit transports are supported: the existing agy CLI and the App Sidecar.
 For execution in an already signed-in desktop project, use the
 [App Worker guide](./ANTIGRAVITY_DESKTOP.md). Desktop mode never falls back to CLI.

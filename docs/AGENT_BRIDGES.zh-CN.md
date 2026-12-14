@@ -173,6 +173,9 @@ node .\dist\cli.js run `
 
 ## Google Antigravity
 
+客户端 Sidecar 会在每次新建业务会话时跟随桌面端已设置的编排和执行模型。
+独立的 `agy` 传输使用自己的 CLI 配置及模型覆盖。
+
 支持显式选择现有 agy CLI 或客户端 Sidecar 两个入口。
 需要在已登录的桌面项目中执行时，使用[客户端 Worker 指南](./ANTIGRAVITY_DESKTOP.zh-CN.md)。
 客户端模式不会静默回退 CLI。下面的命令说明 CLI 模式。
