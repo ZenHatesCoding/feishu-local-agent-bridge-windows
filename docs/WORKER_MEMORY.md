@@ -44,6 +44,14 @@ Optional global/per-agent Pilot configuration:
 }
 ```
 
+Antigravity (App and CLI) consolidates only after its own run, regardless of
+the bot name. To opt in on another standard bridge, set
+`launch.environment.LARK_MEMORY_AFTER_RUN_ONLY` to `"1"` on that agent.
+Passive messages stay available for retrieval. Idle scans stop, and each
+recorded result can trigger at most one eligible batch for that conversation.
+Backlogs and retries wait for another run there. Other bridges keep idle scans by default.
+`backgroundEnabled: false` disables both automatic triggers.
+
 The allowed total is 4000–128000, bounding memory plus retrieval rather than the
 entire native model window. Accounting conservatively uses UTF-8 bytes including
 wrappers, never Chinese characters divided by four. Defaults reserve roughly
