@@ -9,6 +9,7 @@ Deploy a `release/*` branch. Work only on its matching `develop/*` branch;
 | `release/hub` | Central Hub deployment | Clone this branch for the computer that runs the Hub. |
 | `release/worker` | Second-PC Worker deployment | Clone this branch for a Worker machine. It connects to, but never starts, a Hub. |
 | `develop/hub` / `develop/worker` | Corresponding development lines | Do focused acceptance before merging into the matching release branch. |
+| `develop/lan` | Independent LAN collaboration development | Keep deployment and data separate |
 | `archive/*` | Historical deployments and migration protection points | Rollback/history only. |
 
 Each local clone has its own `.lark-channel` folder, workspace, sessions, and

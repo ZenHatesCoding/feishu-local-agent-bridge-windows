@@ -15,6 +15,17 @@ Hub 对应标签 `v0.6.0`，独立 Worker 对应 `v0.6.0-worker`。单机只需�
 
 **升级步骤**：备份本机部署配置，更新对应分支，运行 `pnpm install --frozen-lockfile` 和 `pnpm build`，再重启相关服务。使用 App 时参照 [Sidecar 说明](./docs/ANTIGRAVITY_DESKTOP.zh-CN.md)。凭据、工作区和运行数据留在原机器。回退本发行版时，恢复 `371bb02` 对应的构建和配置。本次配套版本尚未完成真实双机飞书验收。
 
+### 历史版本归档
+
+开发与发布使用 `develop/hub`、`develop/worker`、`release/hub` 和 `release/worker` 四条主线。局域网协作在独立分支 `develop/lan` 开发，保留原实验分支 `codex/lan-collaboration`。发布前将原部署分支的准确提交保存在 `archive/<角色>/v<版本号>`，归档后不再移动。
+
+| 版本 | Hub | Worker |
+| --- | --- | --- |
+| 0.4.1 部署版 | `archive/hub/v0.4.1` | `archive/worker/v0.4.1` |
+| 0.5.0 记忆里程碑 | `archive/hub/v0.5.0` | `archive/worker/v0.5.0` |
+
+0.5.0 保存了 Hub 标签及同期 Worker 开发快照。部署分支从 0.4.1 直接升级到 0.6.0。更早的统一版见 `archive/unified/v0.4.1`。
+
 ## 唯一推荐安装方式
 
 部署中心 Hub 时拉 **`release/hub`**。它现在同时包含所有维护中的
@@ -27,8 +38,8 @@ git clone --branch release/hub --single-branch https://github.com/ZenHatesCoding
 
 ## 分支职责
 
-`release/*` 是部署基线，`develop/*` 是各自对应的开发线。其余分支均以
-`archive/*` 显式归档，仅用于回退或历史参考。
+`release/*` 是部署基线，`develop/*` 是各自对应的开发线。
+`archive/*` 为历史归档，仅用于回退或历史参考。
 
 | 分支 | 职责 | 管理策略 |
 | --- | --- | --- |
@@ -36,6 +47,7 @@ git clone --branch release/hub --single-branch https://github.com/ZenHatesCoding
 | `develop/hub` | Hub 协议与会话语义开发 | 协议测试通过后合入 `release/hub` |
 | `release/worker` | 稳定的第二台电脑 Worker 部署；Worker 不启动 Hub | 真实第二机 Feishu 验收通过后使用 |
 | `develop/worker` | 第二台电脑 Worker 部署开发 | 验收通过后合入 `release/worker` |
+| `develop/lan` | 独立局域网协作开发 | 保留独立部署和数据目录 |
 | `archive/*` | 冻结里程碑与早期独立封装 | 仅回退/历史使用 |
 
 同一份 checkout 可以构建所有 bridge runtime。每个机器人仍需要独立的飞书应用/

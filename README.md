@@ -16,6 +16,17 @@ A single PC needs only the Hub distribution. The Worker distribution connects to
 
 **Upgrade.** Save your local deployment configuration, update the matching branch, run `pnpm install --frozen-lockfile` and `pnpm build`, then restart the affected services. For App installations, follow the [sidecar instructions](./docs/ANTIGRAVITY_DESKTOP.md). Keep credentials, workspaces and runtime data on their original machines. To roll back this distribution, restore build `371bb02` and its matching configuration. Live two-PC Feishu acceptance for this pair remains pending.
 
+### Version archive
+
+The four Feishu branches `develop/hub`, `develop/worker`, `release/hub` and `release/worker` cover development and deployment. LAN development continues on `develop/lan` from the original `codex/lan-collaboration` branch. Before advancing a deployment branch, preserve its exact previous commit under `archive/<role>/v<version>`. Keep these snapshots fixed.
+
+| Version | Hub | Worker |
+| --- | --- | --- |
+| 0.4.1 deployment | `archive/hub/v0.4.1` | `archive/worker/v0.4.1` |
+| 0.5.0 memory milestone | `archive/hub/v0.5.0` | `archive/worker/v0.5.0` |
+
+The 0.5.0 pair records the Hub tag and the matching Worker development snapshot. Deployment branches advanced directly from 0.4.1 to 0.6.0. The earlier unified build is at `archive/unified/v0.4.1`.
+
 ## One Recommended Install
 
 For a Hub deployment, clone **`release/hub`**. It contains
@@ -30,8 +41,7 @@ git clone --branch release/hub --single-branch https://github.com/ZenHatesCoding
 ## Branch Roles
 
 The `release/*` branches are deployment baselines and `develop/*` branches are
-their corresponding work lines. All other branches are explicit archives for
-rollback or historical reference.
+their corresponding work lines. Use `archive/*` for rollback or historical reference.
 
 | Branch | Role | Policy |
 | --- | --- | --- |
@@ -39,6 +49,7 @@ rollback or historical reference.
 | `develop/hub` | Hub protocol and conversation-semantics development | Merge into `release/hub` after protocol tests pass |
 | `release/worker` | Stable second-PC Worker deployment; the Worker does not start a Hub | Use after the real second-PC Feishu check passes |
 | `develop/worker` | Second-PC Worker deployment development | Merge into `release/worker` after that acceptance check |
+| `develop/lan` | Independent LAN collaboration development | Keep deployment and data separate |
 | `archive/*` | Frozen milestones and earlier standalone packages | Rollback/history only |
 
 The same checkout can build all bridge runtimes. Each bot still needs its own
