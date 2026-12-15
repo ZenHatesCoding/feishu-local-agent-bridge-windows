@@ -107,8 +107,9 @@ export class MemoryStore {
     return this.db.prepare('SELECT * FROM events WHERE topic=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?')
       .all(topic, after, through, Math.min(Math.max(limit, 1), 200)).map(decodeEvent);
   }
-  tail(topic: string, limit = 12): MemoryEvent[] {
-    return this.db.prepare('SELECT * FROM events WHERE topic=? ORDER BY seq DESC LIMIT ?').all(topic, Math.min(Math.max(limit, 1), 50)).map(decodeEvent).reverse();
+  tail(topic: string, limit = 12, through = Number.MAX_SAFE_INTEGER, after = 0, humanOnly = false): MemoryEvent[] {
+    return this.db.prepare(`SELECT * FROM events WHERE topic=? AND seq<=? AND seq>? ${humanOnly ? "AND actor='human'" : ''} ORDER BY seq DESC LIMIT ?`)
+      .all(topic, through, after, Math.min(Math.max(limit, 1), 200)).map(decodeEvent).reverse();
   }
   private index(topic: string, id: string, text: string): void {
     this.db.prepare('INSERT INTO search_index(topic,id,text) VALUES(?,?,?)').run(topic, id, indexText(text));
@@ -261,13 +262,22 @@ export class MemoryStore {
       let records: unknown[] = [];
       if (events.length) {
         let cost = memoryCost({ currentItems: topic.items, records: [] }) + 100;
+        let recordCost = 0;
         for (const event of events) {
           if (cost + memoryCost(event) > this.limits.chunk) break;
+          // Small source batches leave room for a useful answer within one
+          // bounded model call. A large indivisible record is still kept whole.
+          if (records.length && recordCost + memoryCost(event) > Math.min(this.limits.state, 4000)) break;
           records.push(event); sources.push(event.id); end = event.seq; cost += memoryCost(event);
+          recordCost += memoryCost(event);
         }
         if (!sources.length) { this.recordFailure(topicId, 'source-exceeds-maintenance-budget'); return undefined; }
-        if (!force && cost < 2500 && events.length < 8 && !events.some(event => /必须|不要|改为|改成|取消|纠正|handoff|constraint|instead|must not/i.test(event.content))) return undefined;
+        if (!force && events.length < 8 && memoryCost(events) < Math.min(8000, this.limits.chunk / 2)) return undefined;
       } else {
+        // Summary-of-summary work is optional. Never consume the calls reserved
+        // for new observations (including observations in other topics).
+        if (quota.count >= Math.max(1, Math.floor(this.limits.maxCalls / 4))) return undefined;
+        if (this.db.prepare('SELECT id FROM topics WHERE state_through<next_seq-1 LIMIT 1').get()) return undefined;
         const active = this.activeSummaries(topicId).reverse();
         let contiguous: SummaryRow[] = [];
         for (const node of active) {
@@ -283,7 +293,7 @@ export class MemoryStore {
       // Include small original evidence for existing state as well as the new suffix.
       // Native hosts otherwise try to look up references outside this isolated job.
       const referencedEvidence: unknown[] = [];
-      let remaining = this.limits.chunk - memoryCost({ currentItems: topic.items, records }) - 100;
+      let remaining = Math.min(1500, this.limits.chunk - memoryCost({ currentItems: topic.items, records }) - 100);
       for (const id of new Set(topic.items.flatMap(item => item.sourceRefs))) {
         if (sources.includes(id)) continue;
         const evidence = this.inspect(topicId, id);
@@ -299,7 +309,11 @@ export class MemoryStore {
   }
   recordFailure(topic: string, error: string, job?: MemoryJob): void {
     error = redactMemorySecrets(error);
-    this.db.prepare('UPDATE topics SET last_error=?,retry_at=? WHERE id=?').run(error.slice(0, 300), Date.now() + 300000, topic);
+    // Identical failed inputs back off instead of burning the hourly allowance
+    // forever. New coverage/revision starts with the normal five-minute delay.
+    const failures = job ? (this.db.prepare("SELECT COUNT(*) AS count FROM jobs WHERE topic=? AND status='failed' AND json_extract(input,'$.baseRevision')=? AND json_extract(input,'$.end')=?").get(topic, job.baseRevision, job.end) as { count: number }).count : 0;
+    const delay = Math.min(21600000, 300000 * 2 ** Math.min(failures, 7));
+    this.db.prepare('UPDATE topics SET last_error=?,retry_at=? WHERE id=?').run(error.slice(0, 300), Date.now() + delay, topic);
     if (job) this.db.prepare('UPDATE jobs SET status=\'failed\',error=? WHERE id=? AND token=?').run(error.slice(0, 300), job.id, job.token);
   }
   reserveCall(job: MemoryJob): boolean {

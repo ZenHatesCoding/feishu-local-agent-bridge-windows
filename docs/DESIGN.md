@@ -15,6 +15,15 @@ annotation, not a side effect of every message.
 
 ## The Soul: Share Conversation State, Not Model Mind-State
 
+All admitted groups use this protocol. Topic addresses retain their existing
+tenant/chat/thread identity. An ordinary group uses tenant/chat/`_chat`; this
+reserved boundary is internal protocol data, never a Feishu thread ID. Local
+memory and ledger scope for an ordinary group remains just its chat ID.
+Admitted observations reach the local ledger and Hub before reply gating;
+no mention means no model execution. A later mention receives the same bounded
+worker memory used in topics. Other groups/topics remain isolated. The Hub
+envelope stays small; this does not reintroduce unbounded history injection.
+
 Putting four independent bots in a group is not collaboration. Each bridge has
 its own events and model session, so the next agent cannot reliably know what
 the previous one completed. Broadcasting every message causes races and loops;
@@ -83,7 +92,10 @@ structured `handoff`, `ask` or `return`, then visibly mention the target in the
 same topic. A text-only mention without pending authorization is ignored. Each
 dispatch is consumed once, is tied to the active dispatch that caused it, and
 has an idempotency key. The loop guard applies to the depth of that causal
-chain—not to the lifetime number of delegations in a topic. Every new human
+chain—not to the lifetime number of delegations in a topic. Consultation returns
+close their delegation frame; they do not increase nesting. Autonomous round trips
+are separately bounded by `maxConversationTurns` for reply, ask and handoff chains.
+Every new human
 assignment starts a new root at depth 1, so a long-lived topic never becomes
 unusable merely because it has accumulated legitimate work. The causal-depth
 ceiling only stops unbounded Agent-to-Agent recursion.
@@ -103,7 +115,12 @@ new work and makes failed runs auditable instead of leaving them accepted.
 An Agent delegates by placing one `collaboration_reply`, `collaboration_ask` or
 `collaboration_handoff` marker in its final answer. The Bridge, rather than the
 model, consumes that marker, records the causal action, resolves the target's
-current identity, and sends the one real mention in the same topic. The prompt
+current identity, and sends the one real mention in the same topic. A final answer
+may contain multiple complete markers: the Bridge dispatches each in order and
+removes all of them from visible text. Use separate `ask` markers for parallel
+subtasks without changing ownership; `handoff` still transfers ownership. Each
+target retains its own dispatch authorization and delivery failure report.
+The prompt
 contains only the Hub roster observed for that Feishu group; it never exposes
 an `open_id`, a shell command, or a global bot list. Absence from that roster
 means unknown, not absent from the group. Raw Feishu IDs are removed from
@@ -192,8 +209,14 @@ sessions. Hub cold storage and Hermes-native session compaction remain separate.
 
 ## Causal Depth, Not Topic Age
 
-`hop` is the depth of the current delegation chain. Every new human assignment
-creates a root at depth 1; only an Agent-to-Agent child increments it. A topic
+`hop` is the depth of nested work delegation, not a message counter. `ask` and
+`handoff` add a level; a consultation return restores its parent's level, and
+ordinary replies do not deepen nesting. Independent autonomous-turn accounting
+still counts every causal message, including returns, and prevents a new reply,
+ask or handoff beyond `maxConversationTurns`; a final return remains deliverable.
+Depth is derived from ancestry, including historical ledgers with old hop values;
+no ledger rewrite or session reset is required. Every new human assignment
+creates a root at depth 1; only an ask/handoff child adds a delegation frame. A topic
 may therefore host any number of legitimate human turns without becoming
 permanently unusable. `maxCausalDepth` limits only recursive wake-up chains.
 Legacy `maxHops` is accepted for manifest migration, but new configuration uses
@@ -279,6 +302,38 @@ stay local. For Antigravity, the launcher may derive the current Windows user
 proxy for `agy.exe`; it does not reinstall the agent, modify authentication
 state, or leak proxy variables to other agents. Connectivity, bridge health and
 authentication are separate diagnostic dimensions.
+
+## Updating an active task
+
+Within the same conversation and Agent instance, an authorized text correction
+can enter the active native run rather than create a second queued job. The Hub
+still owns admission and task identity; the bridge serializes native receipts
+and finalizes against the latest accepted dispatch. This does not share private
+sessions across Agents. Transport support, queue exceptions, uncertain delivery
+and cancellation limits are maintained in [Agent bridges](./AGENT_BRIDGES.md#active-task-text-updates).
+
+## Local storage failures and execution boundaries
+
+The Agent transport and shared persistence have different failure boundaries:
+
+| Path | Design and failure consequence |
+| --- | --- |
+| Codex app-server, DeepSeek Harness, Claude Code | Native execution communicates over process pipes; it does not renew an App IPC file lease. DSH/Claude still create startup files and all bridges use shared persistence. |
+| Antigravity App | Requests, results and leases cross a Sidecar/Hook file boundary. A sustained storage failure makes execution ownership uncertain and must fence the run. |
+| Hermes Hook | Hub coordination uses HTTP and its own gateway lifecycle; it does not use the App file lease. This is not a guarantee about Hermes-internal storage. |
+| Session state, workspace state and session catalog | Serialized atomic writes with bounded replacement retry. Background persistence failure is reported without cancelling native execution; memory state remains, but restart recovery may be stale. |
+| Process registry | Atomic replacement, including synchronous shutdown writes, with bounded retry. Transient reads retry; unreadable or malformed registry data is an error, never an empty fleet. Unknown ownership/locks remain errors; do not start a duplicate process to hide them. |
+| Media cache and Artifact snapshots (including Hermes Hook snapshots) | Retry publication of the already-downloaded/copied file with writer-owned temporary files, never replay the Agent task. Persistent failure fails that file delivery rather than claiming success. |
+
+Shared online file publication retries `EPERM`, `EACCES` and `EBUSY` for up to
+one second; permanent failures propagate immediately. Each writer owns a unique
+temporary file and cleans it on failure. Existing targets remain valid until a
+successful replacement. The shared async helper uses native rename so nested
+library retries cannot silently exceed this budget. Offline profile-directory
+migration/archive operations retain their explicit migration/rollback contracts;
+they are not active-task lease renewal. These protections do not retry arbitrary
+disk writes, bypass persistent permissions, guarantee crash durability, or make
+the Hub ledger/SQLite/model provider infallible.
 
 ## Deployment Shape
 

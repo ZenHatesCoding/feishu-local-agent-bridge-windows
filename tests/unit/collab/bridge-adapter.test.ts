@@ -22,14 +22,22 @@ async function fixture() {
     agents: [
       { id: 'world', displayName: 'World' },
       { id: 'chariot', displayName: 'Chariot' },
+      { id: 'justice', displayName: 'Justice' },
     ],
   });
   await hub.initialize();
-  const server = new CollaborationHubServer(hub, { host: '127.0.0.1', port: 0, token: 'test' });
+  const server = new CollaborationHubServer(hub, {
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test',
+    agentTokens: { world: 'world-test', chariot: 'chariot-test' },
+  });
   openServers.push(server);
   const address = await server.listen();
   const client = new CollaborationClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: 'test' });
-  return { hub, client };
+  const agentClient = (agentId: string) =>
+    new CollaborationClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: `${agentId}-test` });
+  return { hub, client, agentClient };
 }
 
 function message(input: {
@@ -55,6 +63,28 @@ function message(input: {
 }
 
 describe('BridgeCollaborationAdapter', () => {
+  it('extracts both parallel consultations and strips every control marker', () => {
+    const parsed = extractCollaborationHandoff('Plan\n<collaboration_ask target="chariot">Write</collaboration_ask>\n<collaboration_ask target="justice">Draw</collaboration_ask>');
+    expect(parsed.visibleContent).toBe('Plan');
+    expect(parsed.ask).toEqual({ targetAgentId: 'chariot', content: 'Write' });
+    expect(parsed.additionalActions).toHaveLength(1);
+    expect(parsed.additionalActions![0]!.ask).toEqual({ targetAgentId: 'justice', content: 'Draw' });
+  });
+
+  it('dispatches both parsed consultations without changing the owner', async () => {
+    const { hub, client } = await fixture();
+    for (const id of ['world', 'chariot', 'justice']) hub.registerAgentIdentity(id, `ou_${id}`, {});
+    const world = new BridgeCollaborationAdapter(client, 'world', 'tenant');
+    const assigned = await world.intake(message({ id: 'parallel', senderType: 'user', senderId: 'user', content: 'Plan' }));
+    const parsed = extractCollaborationHandoff('Plan\n<collaboration_ask target="chariot">Write</collaboration_ask>\n<collaboration_ask target="justice">Draw</collaboration_ask>');
+    for (const action of [parsed, ...(parsed.additionalActions ?? [])]) {
+      await world.createAsk({ taskId: assigned.taskId!, dispatchId: assigned.dispatchId!, runId: 'parallel', ...action.ask! });
+    }
+    expect(hub.listDispatches('chariot')).toContainEqual(expect.objectContaining({ reason: 'ask', objective: 'Write', status: 'pending' }));
+    expect(hub.listDispatches('justice')).toContainEqual(expect.objectContaining({ reason: 'ask', objective: 'Draw', status: 'pending' }));
+    await world.finishRun(assigned.taskId!, parsed.visibleContent, 'parallel', assigned.dispatchId!, true);
+    expect(hub.getTask(assigned.taskId!)?.ownerAgentId).toBe('world');
+  });
   it('extracts a bridge-owned handoff without exposing its control marker', () => {
     expect(extractCollaborationHandoff('Finding\n<collaboration_handoff target="chariot">Please rebut point 2</collaboration_handoff>'))
       .toEqual({ visibleContent: 'Finding', handoff: { targetAgentId: 'chariot', content: 'Please rebut point 2' } });
@@ -267,12 +297,50 @@ describe('BridgeCollaborationAdapter', () => {
     expect(authorized.promptContext).toContain('Implement the accepted design');
   });
 
-  it('leaves direct messages and non-topic groups on the original bridge path', async () => {
+  it('manages ordinary groups and leaves direct messages on the original bridge path', async () => {
     const { client } = await fixture();
     const adapter = new BridgeCollaborationAdapter(client, 'world', 'tenant');
     const msg = message({ id: 'regular', senderType: 'user', senderId: 'u', content: 'hello' });
     delete (msg as { threadId?: string }).threadId;
-    expect(await adapter.intake(msg)).toEqual({ managed: false, respond: true });
+    expect(await adapter.intake(msg)).toMatchObject({ managed: true, respond: true, dispatchId: expect.any(String) });
+    expect(await adapter.intake({ ...msg, chatType: 'p2p' } as NormalizedMessage)).toEqual({ managed: false, respond: true });
+  });
+  it('retains quiet group observations for a later mention without accepting work early', async () => {
+    const { hub, client } = await fixture();
+    const observer = new BridgeCollaborationAdapter(client, 'world', 'tenant');
+    const receiver = new BridgeCollaborationAdapter(client, 'chariot', 'tenant');
+    const first = { ...message({ id: 'quiet', senderType: 'user', senderId: 'u', content: '必须交付三页，包含对比表' }), threadId: undefined, mentionedBot: false };
+    expect(await observer.intake(first, { observeOnly: true })).toMatchObject({ managed: true, respond: false });
+    expect((await client.dispatches('world')).dispatches).toHaveLength(0);
+    expect((await client.dispatches('chariot')).dispatches).toHaveLength(0);
+    const next = await receiver.intake({ ...first, messageId: 'later', mentionedBot: true, content: '根据上面要求开始' });
+    expect(next).toMatchObject({ managed: true, respond: true });
+    expect(JSON.stringify(hub.getContext(next.taskId!, 'chariot'))).toContain('必须交付三页，包含对比表');
+    expect(next.promptContext).toContain('"scope":"chat"');
+    expect(hub.getTask(next.taskId!)?.address).toMatchObject({ threadId: '_chat' });
+    const other = await receiver.intake({ ...first, chatId: 'other-group', messageId: 'other', mentionedBot: true, content: '另一个任务' });
+    expect(JSON.stringify(hub.getContext(other.taskId!, 'chariot'))).not.toContain('必须交付三页');
+  });
+
+  it('records another bot’s mention before the addressed worker routes it', async () => {
+    const { hub, agentClient } = await fixture();
+    const roster = [{ id: 'world', displayName: 'World' }, { id: 'chariot', displayName: 'Chariot' }];
+    const observer = new BridgeCollaborationAdapter(agentClient('world'), 'world', 'tenant', 'distributed', undefined, roster);
+    const receiver = new BridgeCollaborationAdapter(agentClient('chariot'), 'chariot', 'tenant', 'distributed', undefined, roster);
+    const observed = message({
+      id: 'chariot-only', senderType: 'user', senderId: 'user', content: 'Implement the plan',
+      mentions: [{ name: 'Chariot' }],
+    });
+
+    const passive = await observer.intake({ ...observed, mentionedBot: false }, { observeOnly: true });
+    expect(passive).toMatchObject({ managed: true, respond: false });
+    expect(hub.listDispatches('world')).toHaveLength(0);
+    expect(hub.listDispatches('chariot')).toHaveLength(0);
+
+    const addressed = await receiver.intake(observed);
+    expect(addressed).toMatchObject({ managed: true, respond: true, taskId: passive.taskId });
+    expect(hub.listDispatches('chariot')).toHaveLength(1);
+    expect(hub.getTask(addressed.taskId!)?.ownerAgentId).toBe('chariot');
   });
 
   it('lets the silent coordinator be the only event writer', async () => {

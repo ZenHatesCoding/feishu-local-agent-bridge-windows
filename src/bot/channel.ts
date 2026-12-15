@@ -6,8 +6,9 @@ import type {
   SendOptions,
 } from '@larksuite/channel';
 import { createLarkChannel } from '@larksuite/channel';
+import { hasGroupMsgScope } from './app-scope';
 import { dirname, join } from 'node:path';
-import { antigravityCapability, claudeCapability, codexCapability, deepSeekHarnessCapability, effectiveReplyMode } from '../agent/capability';
+import { capabilityForProfile, effectiveReplyMode } from '../agent/capability';
 import {
   buildAgentPrompt,
   type BridgePromptInteractiveCard,
@@ -455,6 +456,15 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   });
 
   await channel.connect();
+  if (collaboration || localTopicLedger.memory) {
+    void hasGroupMsgScope(channel, cfg.accounts.app.id).then(has => {
+      if (has === false) log.warn('context', 'group-observation-incomplete', {
+        profile: controls.profile,
+        reason: 'Missing all-group-message receive permission; unmentioned group history cannot reach the ledger',
+        requiredScope: 'im:message.group_msg',
+      });
+    }).catch(() => {});
+  }
   const ownerRefresh = createOwnerRefreshController({
     controls,
     source: channel,
@@ -673,6 +683,9 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     getRequireMentionInGroup(controls.cfg) &&
     !msg.mentionedBot
   ) {
+    // Quiet messages are observations, not execution requests. They still
+    // belong in the same Hub conversation as a later explicit mention.
+    await collaboration?.intake(msg, { observeOnly: true });
     log.info('intake', 'skip-no-mention', { scope, chatType: msg.chatType });
     return;
   }
@@ -705,8 +718,10 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     return;
   }
 
+  let updateAuthority: Awaited<ReturnType<BridgeCollaborationAdapter['intake']>> | undefined;
   if (collaboration) {
     const decision = await collaboration.intake(msg);
+    updateAuthority = decision;
     log.info('collab', decision.respond ? 'routed' : 'recorded-only', {
       scope,
       taskId: decision.taskId,
@@ -724,6 +739,24 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     }
   }
 
+  const active = activeRuns.get(scope);
+  const rawSender = (msg.raw as { sender?: { sender_type?: string } } | undefined)?.sender?.sender_type;
+  const isBotReturn = (rawSender === 'app' || rawSender === 'bot') && updateAuthority?.dispatchReason === 'return';
+  const explicitlyQueued = /^\s*\/queue\b|做完.{0,20}再|另外(?:再)?(?:做|开)(?:一个|一份)/i.test(msg.content);
+  if (active?.updateInput && (!active.updateTaskId || active.updateTaskId === updateAuthority?.taskId) && !isBotReturn && !explicitlyQueued && msg.resources.length === 0 && updateAuthority?.dispatchReason !== 'fanout') {
+    try {
+      await active.updateInput(msg.content, updateAuthority, msg.messageId);
+      collaborationRuns.delete(msg.messageId);
+    } catch (error) {
+      log.warn('run', 'input-update-failed', { scope, error: error instanceof Error ? error.message : 'unavailable' });
+      if (collaboration && updateAuthority?.dispatchId && updateAuthority.taskId) await collaboration.finishRun(updateAuthority.taskId, '', `update-failed:${msg.messageId}`, updateAuthority.dispatchId, false).catch(() => {});
+      collaborationRuns.delete(msg.messageId);
+      await channel.send(msg.chatId, { markdown: '当前任务的原生更新未获确认，已请求停止旧运行；未自动重发，以免重复执行。已有成果保留，请确认状态后继续。' }, { replyTo: msg.messageId, ...(msg.threadId ? { replyInThread: true } : {}) });
+      return;
+    }
+    await channel.send(msg.chatId, { markdown: '已将这条补充／修正送入当前任务，保留已有成果继续执行。' }, { replyTo: msg.messageId, ...(msg.threadId ? { replyInThread: true } : {}) });
+    return;
+  }
   const size = pending.push(scope, msg);
   log.info('intake', 'queued', { scope, queueSize: size, debounceMs: DEBOUNCE_MS });
 }
@@ -876,14 +909,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     actorId: firstMsg.senderId,
     ...(threadId ? { threadId } : {}),
   };
-  const capability =
-    controls.profileConfig.agentKind === 'codex'
-      ? codexCapability(controls.profileConfig)
-      : controls.profileConfig.agentKind === 'antigravity'
-        ? antigravityCapability(controls.profileConfig)
-        : controls.profileConfig.agentKind === 'deepseek-harness'
-          ? deepSeekHarnessCapability(controls.profileConfig)
-        : claudeCapability(controls.profileConfig);
+  const capability = capabilityForProfile(controls.profileConfig);
   let flow: Awaited<ReturnType<typeof startRunFlow>>;
   try {
     flow = await startRunFlow({
@@ -944,6 +970,28 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   const { execution, cwdRealpath: cwd } = flow;
   activePolicyFingerprints.set(scope, flow.policy.policyFingerprint);
   const handle = execution.handle;
+  const supersededDispatches = new Set<string>();
+  const acceptedInputs = new Map<string, Promise<void>>();
+  if (execution.run.steer) {
+    handle.updateTaskId = collaborationRun?.taskId;
+    handle.updateInput = (text, authority, messageId) => {
+      const inputId = messageId ?? authority?.dispatchId;
+      if (inputId && acceptedInputs.has(inputId)) return acceptedInputs.get(inputId)!;
+      const next = (handle.inputBarrier ?? Promise.resolve()).then(async () => {
+        if (collaborationRun && (!authority?.dispatchId || authority.taskId !== collaborationRun.taskId)) throw Error('Task update authorization does not match the active task');
+        try {
+          await execution.run.steer!(`${authority?.promptContext ?? ''}\n<current_task_update>\nThis updates the active task, not a separate queued job. Preserve usable work; latest instructions override conflicting earlier instructions. Do not publish superseded results.\n${text}\n</current_task_update>`);
+        } catch (error) { handle.inputUpdateFailed = true; await execution.stop().catch(() => {}); throw error; }
+        if (collaborationRun && authority?.dispatchId) {
+          if (collaborationRun.dispatchId) supersededDispatches.add(collaborationRun.dispatchId);
+          Object.assign(collaborationRun, { dispatchId: authority.dispatchId, dispatchReason: authority.dispatchReason, promptContext: authority.promptContext });
+        }
+      });
+      handle.inputBarrier = next.catch(() => {});
+      if (inputId) acceptedInputs.set(inputId, next);
+      return next;
+    };
+  }
   const eventStream = execution.subscribe();
   if (flow.resumeFrom) {
     log.info('session', 'resume', { sessionId: flow.resumeFrom, cwd });
@@ -1109,6 +1157,11 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     runId = execution.runId,
     originalVisibleContent?: string,
   ): Promise<{ ownerMention?: MentionInfo } | undefined> => {
+    await handle.inputBarrier;
+    if (collaboration && collaborationRun) for (const dispatchId of supersededDispatches) {
+      await collaboration.finishRun(collaborationRun.taskId, '', `superseded:${execution.runId}:${dispatchId}`, dispatchId, false).catch(error => log.fail('collab-finalize', error));
+    }
+    supersededDispatches.clear();
     if (!collaboration || !collaborationRun?.dispatchId) return;
     const extracted = extractCollaborationHandoff(renderText(finalAnswerOnlyState(state)));
     // A consulted Bot returns one result to the owner.  It must not create a
@@ -1163,58 +1216,60 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       }, sendOpts);
       return;
     }
-    if (extracted.handoff && !ignoreControlMarker) {
-      try {
-        const target = await collaboration.createHandoff({
-          taskId: collaborationRun.taskId,
-          dispatchId: collaborationRun.dispatchId,
-          targetAgentId: extracted.handoff.targetAgentId,
-          content: extracted.handoff.content,
-          runId,
-        });
-        await channel.send(chatId, { markdown: target.content }, {
-          ...sendOpts,
-          mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
-        });
-      } catch (err) {
-        log.fail('collab-handoff', err);
-        await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, extracted.handoff.targetAgentId, err);
+    for (const action of [extracted, ...(extracted.additionalActions ?? [])]) {
+      if (action.handoff && !ignoreControlMarker) {
+        try {
+          const target = await collaboration.createHandoff({
+            taskId: collaborationRun.taskId,
+            dispatchId: collaborationRun.dispatchId,
+            targetAgentId: action.handoff.targetAgentId,
+            content: action.handoff.content,
+            runId,
+          });
+          await channel.send(chatId, { markdown: target.content }, {
+            ...sendOpts,
+            mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
+          });
+        } catch (err) {
+          log.fail('collab-handoff', err);
+          await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, action.handoff.targetAgentId, err);
+        }
       }
-    }
-    if (extracted.reply && !ignoreControlMarker) {
-      try {
-        const target = await collaboration.createReply({
-          taskId: collaborationRun.taskId,
-          dispatchId: collaborationRun.dispatchId,
-          targetAgentId: extracted.reply.targetAgentId,
-          content: extracted.reply.content,
-          runId,
-        });
-        await channel.send(chatId, { markdown: target.content }, {
-          ...sendOpts,
-          mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
-        });
-      } catch (err) {
-        log.fail('collab-reply', err);
-        await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, extracted.reply.targetAgentId, err);
+      if (action.reply && !ignoreControlMarker) {
+        try {
+          const target = await collaboration.createReply({
+            taskId: collaborationRun.taskId,
+            dispatchId: collaborationRun.dispatchId,
+            targetAgentId: action.reply.targetAgentId,
+            content: action.reply.content,
+            runId,
+          });
+          await channel.send(chatId, { markdown: target.content }, {
+            ...sendOpts,
+            mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
+          });
+        } catch (err) {
+          log.fail('collab-reply', err);
+          await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, action.reply.targetAgentId, err);
+        }
       }
-    }
-    if (extracted.ask && !ignoreControlMarker) {
-      try {
-        const target = await collaboration.createAsk({
-          taskId: collaborationRun.taskId,
-          dispatchId: collaborationRun.dispatchId,
-          targetAgentId: extracted.ask.targetAgentId,
-          content: extracted.ask.content,
-          runId,
-        });
-        await channel.send(chatId, { markdown: target.content }, {
-          ...sendOpts,
-          mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
-        });
-      } catch (err) {
-        log.fail('collab-ask', err);
-        await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, extracted.ask.targetAgentId, err);
+      if (action.ask && !ignoreControlMarker) {
+        try {
+          const target = await collaboration.createAsk({
+            taskId: collaborationRun.taskId,
+            dispatchId: collaborationRun.dispatchId,
+            targetAgentId: action.ask.targetAgentId,
+            content: action.ask.content,
+            runId,
+          });
+          await channel.send(chatId, { markdown: target.content }, {
+            ...sendOpts,
+            mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
+          });
+        } catch (err) {
+          log.fail('collab-ask', err);
+          await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, action.ask.targetAgentId, err);
+        }
       }
     }
     const finalization = await collaboration.finishRun(
@@ -1398,6 +1453,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       );
       collaborationFinalState = finalState;
     }
+    await handle.inputBarrier;
     let ownerMention: MentionInfo | undefined;
     if (collaborationFinalState) {
       await localTopicLedger.recordBotResult(
@@ -1407,7 +1463,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
           extractCollaborationHandoff(renderText(finalAnswerOnlyState(collaborationFinalState))).visibleContent,
         ),
       );
-      if (process.env.LARK_MEMORY_BACKGROUND !== '0') void localTopicLedger.memory?.maintain().catch(() => {});
+      void localTopicLedger.memory?.maintainAfterRun(scope).catch(() => {});
       ownerMention = (await recordCollaborationResult(collaborationFinalState))?.ownerMention;
     }
     if (replyMode === 'text' && collaborationFinalState) {
@@ -1738,6 +1794,8 @@ export async function processAgentStream(
       state = finalizeIfRunning(state);
     }
   }
+  await handle.inputBarrier;
+  if (handle.inputUpdateFailed) state = { ...initialState, blocks: [], reasoning: { content: '', active: false }, terminal: 'error', errorMsg: 'Task update acknowledgement unavailable; old result fenced.' };
   log.info('card', 'final', { scope, terminal: state.terminal, interrupted: handle.interrupted });
   reportMetric('run_e2e_ms', Date.now() - runStart, { terminal: state.terminal });
   await enqueueFlush(state);

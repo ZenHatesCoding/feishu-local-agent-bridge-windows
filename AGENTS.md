@@ -9,6 +9,9 @@ agents. The human-oriented entry points are [README.md](./README.md) and
 - Share task state, not private model sessions or chain-of-thought.
 - One Feishu topic is one conversation boundary; work ownership is an explicit
   annotation inside that conversation, not a property of every message.
+- All admitted groups use the same Hub/Worker protocol. Without a topic ID,
+  the group itself is the conversation boundary (`_chat` in Hub addresses).
+  Record admitted unmentioned messages before applying reply/mention policy.
 - Agent-to-Agent work requires both a real Feishu mention and a Hub dispatch.
 - The Hub is deterministic coordination code, not an LLM.
 - Preserve the default one-PC experience: `role: all` runs the Hub and all
@@ -28,6 +31,7 @@ Start with the README, then open only the documents relevant to the change:
 | Protocol invariants, visibility, routing, context and Artifact design | [Design](./docs/DESIGN.md) / [中文](./docs/DESIGN.zh-CN.md) |
 | Worker-local topic memory, budgets, consolidation and recovery | [Worker memory](./docs/WORKER_MEMORY.md) / [中文](./docs/WORKER_MEMORY.zh-CN.md); [design contract](./docs/plans/WORKER_TOPIC_MEMORY.md) |
 | Agent-specific bridge and profile integration | [Agent bridges](./docs/AGENT_BRIDGES.md) / [中文](./docs/AGENT_BRIDGES.zh-CN.md) |
+| Antigravity App Sidecar execution, cancellation and rollback | [App Worker](./docs/ANTIGRAVITY_DESKTOP.md) / [中文](./docs/ANTIGRAVITY_DESKTOP.zh-CN.md) |
 | Windows manifests, roles, startup, logs, rollback and worker export | [Windows operations](./docs/WINDOWS_OPERATIONS.md) / [中文](./docs/WINDOWS_OPERATIONS.zh-CN.md) |
 | Tailscale, VPN reachability and network security boundary | [Networking](./docs/NETWORKING.md) / [中文](./docs/NETWORKING.zh-CN.md) |
 | Implemented distributed capabilities and remaining phases | [Distributed roadmap](./docs/DISTRIBUTED_DEPLOYMENT_ROADMAP.md) / [中文](./docs/DISTRIBUTED_DEPLOYMENT_ROADMAP.zh-CN.md) |

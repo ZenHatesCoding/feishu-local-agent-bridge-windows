@@ -5,7 +5,7 @@ import type { AgentIdentity, Dispatch } from './types';
 import type { AgentRegistration } from './types';
 import type { NormalizedAttachment } from '../media/attachment';
 import { snapshotArtifact } from './artifact-store';
-import { taskIdFor } from './task-id';
+import { taskIdFor, taskAddressForMessage } from './task-id';
 import { parseAgentRoster, resolveMentionedAgents } from './agent-roster';
 
 export interface BridgeCollaborationDecision {
@@ -54,7 +54,22 @@ export interface MalformedCollaborationIntent {
   content: string;
 }
 
-export function extractCollaborationHandoff(content: string): {
+export function extractCollaborationHandoff(content: string): ReturnType<typeof extractSingleCollaborationIntent> & {
+  additionalActions?: ReturnType<typeof extractSingleCollaborationIntent>[];
+} {
+  const first = extractSingleCollaborationIntent(content);
+  let remaining = first.visibleContent;
+  const additionalActions: ReturnType<typeof extractSingleCollaborationIntent>[] = [];
+  while (true) {
+    const next = extractSingleCollaborationIntent(remaining);
+    if (!(next.handoff || next.reply || next.ask)) break;
+    additionalActions.push(next);
+    remaining = next.visibleContent;
+  }
+  return { ...first, visibleContent: remaining, ...(additionalActions.length ? { additionalActions } : {}) };
+}
+
+function extractSingleCollaborationIntent(content: string): {
   visibleContent: string;
   handoff?: CollaborationHandoffIntent;
   reply?: CollaborationReplyIntent;
@@ -109,11 +124,13 @@ export class BridgeCollaborationAdapter {
     }).then(() => undefined);
   }
 
-  async intake(msg: NormalizedMessage): Promise<BridgeCollaborationDecision> {
-    if (msg.chatType === 'p2p' || !msg.threadId) return { managed: false, respond: true };
+  async intake(msg: NormalizedMessage, options: { observeOnly?: boolean } = {}): Promise<BridgeCollaborationDecision> {
+    if (msg.chatType === 'p2p') return { managed: false, respond: !options.observeOnly };
+    const address = taskAddressForMessage(this.tenantKey, msg);
     const actorType = senderTypeOf(msg);
     if (this.eventSource === 'coordinator') {
-      const taskId = taskIdFor({ tenantKey: this.tenantKey, chatId: msg.chatId, threadId: msg.threadId });
+      const taskId = taskIdFor(address);
+      if (options.observeOnly) return { managed: true, respond: false, taskId, reason: 'coordinator owns passive observation' };
       const dispatch = await this.waitForDispatch(taskId);
       if (!dispatch) {
         return { managed: true, respond: false, taskId, reason: 'coordinator has no authorized dispatch' };
@@ -123,7 +140,7 @@ export class BridgeCollaborationAdapter {
     const result = await this.client.submit({
       type: 'message',
       idempotencyKey: `feishu-message:${msg.messageId}`,
-      address: { tenantKey: this.tenantKey, chatId: msg.chatId, threadId: msg.threadId },
+      address,
       messageId: msg.messageId,
       actor: {
         type: actorType,
@@ -131,8 +148,14 @@ export class BridgeCollaborationAdapter {
         ...(msg.senderName ? { name: msg.senderName } : {}),
       },
       content: msg.content || '(empty message)',
-      targetAgentIds: actorType === 'human' ? this.observedHumanTargets(msg) : [],
+      // An unmentioned observer records the message. The mentioned bridge adds
+      // routing when its own delivery arrives, using the same Feishu message ID.
+      targetAgentIds: actorType === 'human' && msg.mentionedBot && !options.observeOnly
+        ? this.observedHumanTargets(msg)
+        : [],
     });
+
+    if (options.observeOnly) return { managed: true, respond: false, taskId: result.task.id, reason: 'observed without execution' };
 
     let dispatch = result.dispatches.find((item) => item.targetAgentId === this.agentId);
     if (!dispatch && actorType === 'agent') {

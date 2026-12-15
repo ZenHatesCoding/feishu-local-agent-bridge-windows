@@ -10,8 +10,8 @@ summaries and source links. Feishu topics span fresh model sessions; model, name
 and cwd do not define identity. The Hub neither synthesizes nor stores local
 memory and grants no colocated-Worker filesystem privileges.
 
-Implemented mechanisms include automatic loading, checkpoints, background and
-foreground consolidation, hierarchical provenance, expansion, cumulative retrieval,
+Implemented mechanisms include automatic loading, optional checkpoints, background
+consolidation, hierarchical provenance, expansion, cumulative retrieval,
 pinned constraints, parked work, retries, revisions and legacy import. Local
 automation and host verification do not constitute second-machine Feishu acceptance;
 older Workers must update to the same code version.
@@ -44,20 +44,54 @@ Optional global/per-agent Pilot configuration:
 }
 ```
 
+Antigravity (App and CLI) consolidates only after its own run, regardless of
+the bot name. To opt in on another standard bridge, set
+`launch.environment.LARK_MEMORY_AFTER_RUN_ONLY` to `"1"` on that agent.
+Passive messages stay available for retrieval. Idle scans stop, and each
+recorded result can trigger at most one eligible batch for that conversation.
+Backlogs and retries wait for another run there. Other bridges keep idle scans by default.
+`backgroundEnabled: false` disables both automatic triggers.
+
 The allowed total is 4000–128000, bounding memory plus retrieval rather than the
 entire native model window. Accounting conservatively uses UTF-8 bytes including
 wrappers, never Chinese characters divided by four. Defaults reserve roughly
 3000/4000/3000/2000 for state/summaries/recent/cumulative retrieval. Wrappers count;
 optional summaries may be omitted. Effective critical constraints are not truncated.
 
-Background-disabled instances skip idle/post-result synthesis; foreground may
-still consolidate to cover history. Maintenance uses the existing model/login,
+Business preparation never waits for model-backed consolidation or starts it inline.
+It prioritizes human corrections and recent whole records, borrowing unused summary
+capacity within the total budget. `historySelection` reports selected IDs and the
+unexpanded range/count; originals remain available through bound retrieval. The
+coverage cursor never advances merely because records were omitted from a prompt.
+Background-disabled instances retain these reads without performing synthesis.
+Maintenance uses the existing model/login,
 defaults to eight persisted model calls/hour and one structural repair per job,
-and backs off five minutes on failure without losing originals.
+and starts failure backoff at five minutes without losing originals. Small updates
+are batched (eight records or about 8 KB). Optional summary condensation uses at
+most the first quarter of the hourly allowance and is skipped while any topic has
+unprocessed originals, reserving the remaining calls for new observations. Repeated
+failures for identical coverage/revision back off exponentially up to six hours.
+Maintenance uses small, whole source batches; it never truncates a source to
+pretend coverage. Unchanged pinned state is retained by code; a model may omit
+it. Changes still require new human evidence and pass the strict checkpoint
+validator. Harness maintenance reads only the final JSON result, not reasoning
+or tool events; provider reasoning is excluded from maintenance errors.
+Harness workers can set `LARK_MEMORY_HARNESS_PATCH` to their own local Cordis
+patch file. It is passed through the host's official `--patch` option only for
+maintenance, so a deployment can select a fast, non-thinking configuration
+without changing business sessions. Configure the provider's supported thinking
+wire format and model capabilities together; an `off` label alone may only
+omit a parameter and leave provider-default thinking enabled. Keep local
+endpoints and credential references in ignored deployment files.
 
 ## Agent tools
 
-Every run receives worker_topic_memory containing state, recent records,
+The same bounded memory applies to ordinary groups and topics. Ordinary-group
+scope is the chat ID; topic scope is `chatId:threadId`. Passive admitted messages
+are recorded before reply gating. Receiving only mention events leaves a real
+coverage gap that local storage or summarization cannot reconstruct.
+
+Every run receives worker_topic_memory containing state, selected recent records,
 summaries, source IDs, parked counts and coverage. Host-specific SKILL.md assets
 live in the Worker root and their path is provided. Minimal rules are always
 injected. Global user instructions and native memory are not overwritten.
@@ -76,7 +110,9 @@ local-context read/search calls forward to the same controlled views. Search
 returns cards before expansion; pagination/cumulative budgets survive subprocesses.
 Long originals are bounded parts with a complete text blob.
 
-Checkpoint structure:
+Checkpoints are optional for important corrections, not a per-turn delivery step.
+Automatic ingestion/result capture and background maintenance own persistence.
+Never advance a checkpoint past unread history. Checkpoint structure:
 
 ```json
 {
@@ -104,9 +140,11 @@ never enters Feishu/Hub action parsing. Claude/Hermes disable tools; Codex uses 
 read-only sandbox; agy/Harness retain host permission boundaries, not OS-isolation
 guarantees. Maintenance omits collaboration credentials and business Bridge prompts.
 
-Execution continues when the raw tail covers unconsolidated history. Otherwise
-consolidate first, then explicitly block dependent work if coverage remains
-insufficient. Node marks the accepted dispatch failed and retains the message.
+Consolidation debt or an exhausted maintenance quota does not block an accepted
+business run. Unexpanded history is explicit, not a fabricated complete summary.
+The agent retrieves relevant omitted evidence and pauses only a judgment that
+actually depends on unavailable history. Invalid critical state or storage/binding
+failure still fails explicitly; this is not a bypass of scope or evidence checks.
 Native tool loops and session compression remain host responsibilities.
 
 ## Diagnosis, migration and recovery

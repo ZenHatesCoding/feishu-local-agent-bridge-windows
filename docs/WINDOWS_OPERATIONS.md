@@ -25,6 +25,28 @@ the Bots already running on the main PC.
 The project does not install, reinstall or upgrade agents and does not store
 Feishu App Secrets in the pilot manifest.
 
+Each supervisor repair checks components independently with a 45-second limit
+per startup/status step. A failed or hung Bot does not skip the remaining Bots.
+Timeout cleanup preserves the registered Hub/Bot launcher trees. The PID table
+indicates process liveness, not whether a native model can complete a task;
+check bridge run results and, for desktop Antigravity, Sidecar activity too.
+
+For App-managed Codex installations, Pilot refreshes the specific worker's
+profile/manifest at launch, and the adapter resolves a complete installation
+again before each run. Incomplete update folders are skipped. Explicit binaries
+outside the App installation remain pinned; set
+`LARK_CHANNEL_CODEX_BIN_DISABLE_RESOLVE=1` to disable discovery. For a manual
+preview use `Resolve-CodexBinary.ps1 -AgentId <id> -ProfileName <profile> -DryRun`.
+No global Codex login/config is rewritten.
+
+All admitted groups use Hub/Worker coordination, including ordinary groups.
+For passive history, every receiving app (and an enabled Coordinator) needs
+`im:message.group_msg` or its supported `:readonly` equivalent, even when replies
+require mentions. `im:message.group_at_msg:readonly` alone is insufficient.
+Startup logs `context.group-observation-incomplete` for a confirmed missing
+grant; process liveness does not mean history coverage is complete. Granting a
+scope does not automatically backfill previously undelivered messages.
+
 ## Clone And Build
 
 ```powershell
@@ -84,9 +106,11 @@ commands switch between collaboration and an existing independent bridge.
 `ignoreExitCode` is useful only for an idempotent stop command. Only Hermes
 uses `hermesHook`.
 
-`hub.maxCausalDepth` limits one explicit work (`ask` / `handoff`) causal chain,
-not the lifetime number of turns in a topic. `hub.maxConversationTurns` bounds
-autonomous Agent-to-Agent reply turns in one conversation. New manifests must
+`hub.maxCausalDepth` limits nested work delegation (`ask` / `handoff`); returning
+a consultation closes that level. `hub.maxConversationTurns` independently bounds
+autonomous causal messages (including consultation round trips), not topic age.
+Human instructions start fresh roots. Existing ledger ancestry is retained.
+New manifests must
 set both values; the Pilot manifest schema is version 2.
 
 Paths support `%USERPROFILE%`, `%PATH%`, `${REPO_ROOT}`, `${STATE_DIR}` and
@@ -306,3 +330,5 @@ identity. A repeated failure is reported with the exact command error and local
 file path for diagnosis.
 
 For per-Worker memory, migration and restart procedures, see [Worker memory](./WORKER_MEMORY.md). Restart-CollabAgent.ps1 also reloads a detached Hermes gateway.
+
+For an existing signed-in Antigravity App, see [desktop Worker operations](./ANTIGRAVITY_DESKTOP.md). Its Sidecar is managed by the App; Pilot manages the Feishu bridge and does not launch or kill the App.

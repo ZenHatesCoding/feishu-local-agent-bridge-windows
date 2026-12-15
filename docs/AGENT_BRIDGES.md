@@ -56,7 +56,7 @@ desktop session. If a reliable headless generator or validator is unavailable,
 the Agent reports that missing capability instead of asking the user to finish
 the task on the computer.
 
-All four maintained Agent paths receive the same Hub-generated collaboration
+All maintained Agent paths receive the same Hub-generated collaboration
 prompt. Historical files appear first as a bounded metadata catalog; a complete
 path/locator record is supplied only when the current objective references that
 Artifact. An Agent can run `collab-artifact.cmd resolve --task TASK --actor
@@ -69,6 +69,108 @@ that isolated workspace as `bot-only` and retries once before failing. Agents
 must not substitute their native `.artifacts` staging directory or tell the
 user to restart/doctor the Bridge unless this delivery command itself still
 returns an exact error after the retry.
+
+## Active-task text updates
+
+Status: implemented on `develop/hub` and `develop/worker`. Release promotion and
+real second-PC Feishu acceptance are separate steps; older release checkouts do
+not acquire this capability merely by updating their Agent clients.
+
+| Agent / transport | Supported | Native mechanism |
+| --- | --- | --- |
+| Codex app-server (default business calls) | Yes | Same thread/turn, `turn/steer` |
+| DeepSeek Harness standard headless runner | Yes | Per-run Cordis bridge plugin calls the same Agent's `steer` |
+| Antigravity App Sidecar | Yes | `agentapi send-message` to the bound conversation |
+| MiniMax Code ACP | Yes | `mcode/session/steer` targets the active turn |
+| Claude Code | No | Existing queue unchanged |
+| Antigravity agy CLI | No | Existing one-shot transport unchanged |
+| Hermes Hook | Outside this bridge feature | Native gateway behavior unchanged |
+
+An authorized text-only follow-up in the same admitted chat/topic and logical
+Agent instance updates the active run; no new process or shared cross-topic
+session is created. Collaboration mode still requires that Agent's accepted Hub
+dispatch. Updates are serialized and deduplicated by message ID. Final delegation
+and result reporting use the latest dispatch. Superseded dispatches close as
+failed without duplicate results or owner wake-ups. Already-running tools retain
+their initial accepted dispatch environment until finalization; this feature does
+not mutate OS permissions or introduce new authority.
+
+Attachments, explicit sequencing (such as "做完…再…"), fanout assignments and Agent
+consultation returns retain the queue. Slash commands keep their existing
+handling. Messages arriving before the active handle exists or after completion
+use ordinary scheduling. Native acknowledgement means admission, not guaranteed
+model compliance or instant cancellation of shell/render/upload operations.
+Missing/uncertain acknowledgement requests stopping the old run and reports
+uncertainty; potentially accepted inputs are never silently retried.
+
+Memory synthesis remains one-shot. Codex `ignoreUserConfig` integrations and
+adapter `liveUpdates: false` use compatibility exec mode without steering. DSH
+requires the standard headless runner and native Agent/status API; its temporary
+plugin does not rewrite user profiles. Antigravity requires matching bridge,
+Sidecar and Hook assets; updating only the Node bridge is insufficient. Its Stop
+fence waits for a model invocation after the latest input before publishing the
+final result. CLI mode does not inherit this capability.
+
+References: [Codex app-server](https://learn.chatgpt.com/docs/app-server),
+[Antigravity Sidecars](https://antigravity.google/docs/sidecars).
+Native transport verification is not second-PC Feishu acceptance.
+
+## MiniMax Code (Magician)
+
+The `minimax-code` adapter is maintained on `develop/hub` and `develop/worker`.
+The Windows integration was verified with MiniMax Code CLI 0.8.2 over ACP.
+Install the official CLI with a Node.js version it supports, then sign in on
+the machine that will execute the agent. On Windows, point the profile at
+Node and the installed package's JavaScript entry so cancellation targets the
+actual CLI process. The desktop app can stay open independently.
+
+```powershell
+# Point these at your local installation and choose private data/workspace paths.
+$env:LARK_CHANNEL_HOME = 'C:\profiles\magician'
+$env:LARK_CHANNEL_MINIMAX_BIN = (Get-Command node.exe).Source
+$env:LARK_CHANNEL_MINIMAX_ENTRY = 'C:\tools\mcode\node_modules\@minimax-ai\code\cli.js'
+$env:LARK_CHANNEL_MINIMAX_DATA_DIR = 'C:\profiles\magician\model'
+$env:MINIMAX_DATA_DIR = $env:LARK_CHANNEL_MINIMAX_DATA_DIR
+mcode login --region cn  # Use global for an international account.
+node .\dist\cli.js profile create magician --agent minimax-code --workspace C:\workspaces\magician
+```
+
+Profile creation saves the executable and entry in `minimaxCode`. Keep
+`LARK_CHANNEL_HOME` and `LARK_CHANNEL_MINIMAX_DATA_DIR` in the Pilot launch environment.
+Without the data-dir override, the bridge uses `minimax-home` inside the profile.
+Set `MINIMAX_DATA_DIR` to that same directory when signing in. Use a different
+model data directory, bot app, profile and workspace for each bot.
+[MiniMax Code installation and account guide](https://github.com/MiniMax-AI/minimax-code/blob/main/docs/installation.md)
+
+Add a Pilot entry with stable ID `magician`, display name `Magician` and launch
+arguments `run --profile magician --agent minimax-code`. In `role: all`,
+restart the central Hub to load the roster, then start Magician. Restart the
+other affected local Bridges when idle so they load the same roster. To run on a
+second PC, register Magician on the central Pilot with `runOnThisNode: false`,
+export its own Hub credential, then configure it on the second PC with
+`role: worker`. The Worker uses the central Hub URL and tenant key from that
+export and starts its local Bridge. Install and log in to MiniMax Code locally
+on that PC and bind the Magician Feishu app to a local encrypted profile. Only
+one listener should use the Magician app at a time.
+
+Match the other participating apps' bot capabilities, persistent message event,
+group message observation and bot-to-bot delivery settings. Add Magician to
+the target group and allow it on the Magician profile. The group still requires
+a real mention when `requireMentionInGroup` is enabled. Collaboration inherits
+Hub dispatch, context, delegation, worker topic memory and Artifact delivery
+with the local bot-only Feishu profile.
+
+| Capability | MiniMax Code |
+| --- | --- |
+| Normal follow-up and new topics | ACP resumes the native session for the same bridge scope and working directory. Collaboration turns that require fresh context use Hub context and the worker's topic memory. |
+| Text while a turn is running | Eligible text updates use `mcode/session/steer`. Approval means the active native turn accepted the input. |
+| Cancellation, streamed replies and images | ACP cancel, assistant text chunks, and PNG/JPEG/GIF/WebP image blocks. Files and tool calls use the standard bridge workspace and delivery paths. |
+| Memory maintenance | A one-shot lightweight run has no tools or business-session reuse. |
+| Interactive questionnaire and desktop session picker | The bridge supports ordinary chat questions and resume of the current scoped session. It has no Feishu UI for MiniMax's native questionnaires, terminal approvals, desktop or CLI session history picker. |
+| Local tool access | Use `full` for both default and maximum. ACP currently rejects restricted workspace/read-only business runs because the bridge cannot map them to equivalent MiniMax sandbox guarantees. |
+
+Release promotion and second-PC Feishu acceptance are tracked separately from
+the automated Worker checks and the local CLI/Feishu smoke tests.
 
 ## Claude Code
 
@@ -87,6 +189,15 @@ node .\dist\cli.js run --profile codex --agent codex --workspace C:\workspaces\c
 
 ## Google Antigravity
 
+The App Sidecar follows the App's configured Orchestrator and Executor on each
+new business conversation when both roles are selected. The standalone `agy`
+transport uses its own CLI settings and model overrides.
+
+Two explicit transports are supported: the existing agy CLI and the App Sidecar.
+For execution in an already signed-in desktop project, use the
+[App Worker guide](./ANTIGRAVITY_DESKTOP.md). Desktop mode never falls back to CLI.
+The following commands describe CLI mode.
+
 Complete the `agy` login in a visible interactive PowerShell first.
 
 ```powershell
@@ -95,8 +206,7 @@ $env:LARK_CHANNEL_ANTIGRAVITY_BIN = "$env:LOCALAPPDATA\agy\bin\agy.exe"
 node .\dist\cli.js run --profile antigravity --agent antigravity --workspace C:\workspaces\antigravity
 ```
 
-The Antigravity adapter always uses the `agy` protocol. It never selects another
-agent implementation from environment variables.
+The CLI transport uses the `agy` protocol; it never substitutes another Agent.
 The default `agy --print` wait ceiling is 60 minutes. It is a leaked-process
 safety limit rather than a normal task duration, and can be overridden through
 `antigravity.printTimeout`. Because Antigravity does not provide dependable
@@ -152,9 +262,16 @@ only `adapters\hermes\HOOK.yaml` and `handler.py` into the explicitly configured
 Point the manifest launch command at the existing Hermes venv and
 `python.exe -m hermes_cli.main gateway run`.
 
-The Hook accepts a human group message only when Hermes was actually mentioned.
+The Hook executes a human group message only when Hermes was actually mentioned.
+Ordinary groups and topics use the same Hub protocol. The compatible gateway
+copy needs the passive admission bridge in `adapters/hermes/gateway-run.patch`:
+after group authorization and before mention filtering, it invokes
+`message:observed` without a session/model/reaction. Keep native mention gating
+enabled. This does not change the original Hermes install, credentials or model
+settings. Gateway copies must be checked for compatibility before applying the
+patch; a Hook alone cannot recover messages discarded by its host or Feishu.
 For bot-originated messages it additionally requires a pending Hub dispatch for
-the same topic. During an authorized run Hermes receives the current agent
+the same conversation. During an authorized run Hermes receives the current agent
 directory and the same Bridge-owned collaboration-marker contract as
 the Node bridges: `reply` continues the group conversation without moving work
 ownership. The Hook

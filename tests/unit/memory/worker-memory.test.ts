@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryStore } from '../../../src/memory/store';
 import { WorkerMemoryRuntime, parseMemoryCandidate } from '../../../src/memory/runtime';
 import { memoryCost, type MemoryItem } from '../../../src/memory/types';
@@ -19,6 +19,47 @@ afterEach(() => {
 });
 
 describe('autonomous Worker topic memory', () => {
+  it('keeps Antigravity passive observations readable without idle or cross-topic work', async () => {
+    vi.stubEnv('LARK_MEMORY_AFTER_RUN_ONLY', undefined);
+    const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', async () => '{}', {}, 'antigravity');
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('LARK_MEMORY_BACKGROUND', '1');
+      const maintain = vi.spyOn(runtime, 'maintain').mockResolvedValue(true);
+      runtime.startIdle();
+      for (const scope of ['passive', 'active']) {
+        runtime.store.ingest(scope, { origin: 'message:' + scope, kind: 'message', content: 'previous decision' });
+      }
+      await vi.advanceTimersByTimeAsync(90000);
+      expect((await runtime.prepare('passive')).prompt).toContain('previous decision');
+      expect(maintain).not.toHaveBeenCalled();
+      await runtime.maintainAfterRun('active');
+      expect(maintain).toHaveBeenCalledWith(runtime.store.topic('active').id, false, 1);
+      vi.stubEnv('LARK_MEMORY_BACKGROUND', '0');
+      await runtime.maintainAfterRun('active');
+      expect(maintain).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      await runtime.close();
+    }
+  });
+  it('uses the adapter rather than the worker name for idle maintenance', async () => {
+    vi.stubEnv('LARK_MEMORY_AFTER_RUN_ONLY', undefined);
+    vi.stubEnv('LARK_MEMORY_BACKGROUND', '1');
+    const runtime = new WorkerMemoryRuntime(root(), 'antigravity', 'tenant', async () => '{}', {}, 'codex');
+    vi.useFakeTimers();
+    try {
+      const maintain = vi.spyOn(runtime, 'maintain').mockResolvedValue(true);
+      runtime.startIdle();
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(maintain).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      await runtime.close();
+    }
+  });
   it('survives restart, deduplicates source IDs, and keeps identical legitimate messages', () => {
     const path = root(), first = store(path);
     const event = first.ingest('chat:thread', { origin: 'message:1', kind: 'message', content: '同一句话', actor: 'human' });
@@ -145,6 +186,31 @@ describe('autonomous Worker topic memory', () => {
 });
 
 describe('bounded automatic consolidation', () => {
+  it('preserves pinned state automatically without accepting unauthorized model rewrites', async () => {
+    const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', async () => JSON.stringify({ items: [], summary: '有新的进展，原约束继续有效。' }));
+    try {
+      const first = runtime.store.ingest('t', { origin: '1', kind: 'message', content: '报告必须两页', actor: 'human' });
+      const topic = runtime.store.topic('t');
+      runtime.store.checkpoint(topic.id, { baseRevision: 0, through: 1, items: [item(first.id)], summary: '两页' });
+      runtime.store.ingest('t', { origin: '2', kind: 'message', content: '开始工作', actor: 'agent' });
+      expect(await runtime.maintain(topic.id, true)).toBe(true);
+      expect(runtime.store.getTopic(topic.id)).toMatchObject({ state_through: 2, items: [item(first.id)] });
+      expect(() => runtime.store.checkpoint(topic.id, { baseRevision: 2, through: 2, items: [], summary: 'drop' })).toThrow('pinned-item-dropped');
+    } finally { await runtime.close(); }
+  });
+  it('backs off repeated failures on the same coverage but resets for new coverage', () => {
+    const db = store(), topic = db.topic('t');
+    db.ingest('t', { origin: '1', kind: 'message', content: 'must keep' });
+    const first = db.claimJob(topic.id, true)!; db.recordFailure(topic.id, 'invalid-model-output', first);
+    const a = (db.status(topic.id) as { retryAt: number }).retryAt;
+    const second = db.claimJob(topic.id, true)!; db.recordFailure(topic.id, 'invalid-model-output', second);
+    const b = (db.status(topic.id) as { retryAt: number }).retryAt;
+    expect(b - a).toBeGreaterThan(290000);
+    expect(db.claimJob(topic.id)).toBeUndefined();
+    db.ingest('t', { origin: '2', kind: 'message', content: 'new user correction', actor: 'human' });
+    const third = db.claimJob(topic.id, true)!; db.recordFailure(topic.id, 'invalid-model-output', third);
+    expect((db.status(topic.id) as { retryAt: number }).retryAt).toBeLessThan(b);
+  });
   it('automatically grounds state and exposes a bounded packet across fresh runs', async () => {
     const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', async prompt => {
       const data = JSON.parse(prompt.split('<memory_data>')[1]!.split('</memory_data>')[0]!) as { records: { id: string }[] };
@@ -171,14 +237,50 @@ describe('bounded automatic consolidation', () => {
       expect(runtime.store.status(topic.id)).toMatchObject({ revision: 0, lastError: expect.any(String) });
     } finally { await runtime.close(); }
   });
-  it('refuses to execute with silently omitted unprocessed history', async () => {
+  it('executes with explicit retrievable omissions, without synthesizing or advancing coverage', async () => {
     const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant');
     try {
       runtime.store.ingest('t', { origin: '1', kind: 'message', content: '大量旧要求'.repeat(600) });
-      await expect(runtime.prepare('t')).rejects.toThrow('history-needs-maintenance');
+      const prepared = await runtime.prepare('t');
+      expect(prepared.prompt).toContain('omittedRecords');
+      expect(prepared.prompt).toContain('bounded-retrieval');
+      expect(runtime.store.topic('t').state_through).toBe(0);
+      expect(memoryCost(prepared.prompt) + runtime.store.limits.retrieval).toBeLessThanOrEqual(12000);
       expect(runtime.store.events(runtime.store.topic('t').id).length).toBeGreaterThan(0);
     } finally { await runtime.close(); }
   });
+  it('does not wait for maintenance of another topic before preparing business work', async () => {
+    let release!: (value: string) => void;
+    const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', () => new Promise(resolve => { release = resolve; }));
+    const event = runtime.store.ingest('maintenance', { origin: 'one', kind: 'message', content: 'old work' });
+    const pending = runtime.maintain(runtime.store.topic('maintenance').id, true);
+    try {
+      runtime.store.ingest('business', { origin: 'human', kind: 'message', actor: 'human', content: '最新纠正：现在交付' });
+      const prepared = await runtime.prepare('business');
+      expect(prepared.prompt).toContain('最新纠正：现在交付');
+    } finally {
+      release(JSON.stringify({ items: [], summary: `saved ${event.id}` }));
+      await pending;
+      await runtime.close();
+    }
+  });
+
+  it('prepares despite exhausted maintenance quota and preserves old sources for lookup', async () => {
+    let calls = 0;
+    const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', async () => { calls++; return 'invalid'; }, { maxCalls: 1 });
+    try {
+      const first = runtime.store.ingest('t', { origin: 'old', kind: 'message', content: '旧资料'.repeat(3000), actor: 'agent' });
+      await runtime.maintain(runtime.store.topic('t').id, true);
+      const latest = runtime.store.ingest('t', { origin: 'human', kind: 'message', content: '用户最新更正必须优先', actor: 'human' });
+      const prepared = await runtime.prepare('t');
+      expect(calls).toBe(1);
+      expect(prepared.prompt).toContain(latest.content);
+      expect(prepared.prompt).toContain('omittedRecords');
+      expect(runtime.store.inspect(runtime.store.topic('t').id, first.id)).toMatchObject({ id: first.id });
+      expect(runtime.store.topic('t').state_through).toBe(0);
+    } finally { await runtime.close(); }
+  });
+
   it('uses source lineage when condensing and retains children for expansion', () => {
     const db = store(), topic = db.topic('t');
     for (let seq = 1; seq <= 4; seq++) {

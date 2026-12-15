@@ -6,7 +6,7 @@ export function installWorkerMemorySkill(root: string, host: string): string | u
   const bundled = fileURLToPath(new URL('../adapters/memory/', import.meta.url));
   const assets = process.env.LARK_MEMORY_ASSET_ROOT ?? (existsSync(bundled) ? bundled : undefined);
   if (!assets) return undefined;
-  if (!['codex','claude','antigravity','deepseek-harness','hermes'].includes(host)) throw new Error('memory:unsupported-host');
+  if (!['codex','claude','antigravity','deepseek-harness','minimax-code','hermes'].includes(host)) throw new Error('memory:unsupported-host');
   const source = join(assets, host, 'SKILL.md');
   if (!existsSync(source)) throw new Error('memory:missing-host-skill');
   const directory = join(root, 'skills', host, 'worker-topic-memory');

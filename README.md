@@ -1,9 +1,33 @@
 # Feishu Local Agent Bridge for Windows
 
-Connect Claude Code, Codex, Google Antigravity, DeepSeek Harness and Hermes to
-Feishu/Lark, either as independent bots or as a team collaborating in one topic.
+Connect Claude Code, Codex, Google Antigravity, DeepSeek Harness, MiniMax Code and Hermes to
+Feishu/Lark, either as independent bots or as a team collaborating in any admitted group or topic.
 
 [中文说明](./README.zh.md)
+
+**LAN development · develop/lan** — [LAN workbench, center and Workers](./docs/plans/LAN_COLLABORATION.md) share the 0.6.0 bridge code. The LAN runner supports Codex, Claude and simulation. Use separate deployment credentials, ports and data. The Feishu release instructions below apply only to Feishu.
+
+## 0.6.0 · 2026-12-15
+
+Pin the Hub with `v0.6.0` and a separate Worker with `v0.6.0-worker`.
+A single PC needs only the Hub distribution. The Worker distribution connects to an existing Hub.
+
+- Since the previous deployment branches, admitted groups retain observations even when a bot is not addressed. A mention of another bot does not wake this one. Worker memory keeps the original records available for retrieval.
+- Since 0.5.0, Antigravity supports the desktop App sidecar and follows App Orchestrator settings. App and CLI workers now schedule automatic summaries only after their own runs, for that conversation alone. Pending batches wait for the next run there.
+- MiniMax Code joins the supported agents. Supported transports can receive corrections during a run. Delivery depends on the adapter. This release also improves recovery from Windows file contention and handles multiple collaboration markers in one reply.
+
+**Upgrade.** Save your local deployment configuration, update the matching branch, run `pnpm install --frozen-lockfile` and `pnpm build`, then restart the affected services. For App installations, follow the [sidecar instructions](./docs/ANTIGRAVITY_DESKTOP.md). Keep credentials, workspaces and runtime data on their original machines. To roll back this distribution, restore build `371bb02` and its matching configuration. Live two-PC Feishu acceptance for this pair remains pending.
+
+### Version archive
+
+The four Feishu branches `develop/hub`, `develop/worker`, `release/hub` and `release/worker` cover development and deployment. LAN development continues on `develop/lan` from the original `codex/lan-collaboration` branch. Before advancing a deployment branch, preserve its exact previous commit under `archive/<role>/v<version>`. Keep these snapshots fixed.
+
+| Version | Hub | Worker |
+| --- | --- | --- |
+| 0.4.1 deployment | `archive/hub/v0.4.1` | `archive/worker/v0.4.1` |
+| 0.5.0 memory milestone | `archive/hub/v0.5.0` | `archive/worker/v0.5.0` |
+
+The 0.5.0 pair records the Hub tag and the matching Worker development snapshot. Deployment branches advanced directly from 0.4.1 to 0.6.0. The earlier unified build is at `archive/unified/v0.4.1`.
 
 ## One Recommended Install
 
@@ -19,8 +43,7 @@ git clone --branch release/hub --single-branch https://github.com/ZenHatesCoding
 ## Branch Roles
 
 The `release/*` branches are deployment baselines and `develop/*` branches are
-their corresponding work lines. All other branches are explicit archives for
-rollback or historical reference.
+their corresponding work lines. Use `archive/*` for rollback or historical reference.
 
 | Branch | Role | Policy |
 | --- | --- | --- |
@@ -28,6 +51,7 @@ rollback or historical reference.
 | `develop/hub` | Hub protocol and conversation-semantics development | Merge into `release/hub` after protocol tests pass |
 | `release/worker` | Stable second-PC Worker deployment; the Worker does not start a Hub | Use after the real second-PC Feishu check passes |
 | `develop/worker` | Second-PC Worker deployment development | Merge into `release/worker` after that acceptance check |
+| `develop/lan` | Independent LAN collaboration development | Keep deployment and data separate |
 | `archive/*` | Frozen milestones and earlier standalone packages | Rollback/history only |
 
 The same checkout can build all bridge runtimes. Each bot still needs its own
@@ -42,8 +66,9 @@ Exact setup for each agent: [Agent bridge guide](./docs/AGENT_BRIDGES.md).
 | --- | --- | --- |
 | Claude Code | Native `claude` adapter | Installed and logged-in `claude` CLI |
 | Codex | Native `codex` adapter | Installed and logged-in Codex CLI |
-| Google Antigravity | `antigravity` adapter in `agy` mode | Interactive `agy` login |
+| Google Antigravity | `antigravity`: App Sidecar or agy CLI | Signed-in App project or interactive `agy` login |
 | DeepSeek Harness | Independent `deepseek-harness` adapter | Node.js 22+ and built Harness CLI |
+| MiniMax Code | `minimax-code` (ACP) | Signed-in MCode CLI. See [Magician setup](./docs/AGENT_BRIDGES.md#minimax-code-magician). |
 | Hermes | Isolated collaboration Hook | Existing Hermes installation; never reinstalled |
 
 ## Independent Or Collaborative
