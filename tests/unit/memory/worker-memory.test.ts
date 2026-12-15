@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryStore } from '../../../src/memory/store';
 import { WorkerMemoryRuntime, parseMemoryCandidate } from '../../../src/memory/runtime';
 import { memoryCost, type MemoryItem } from '../../../src/memory/types';
@@ -19,6 +19,47 @@ afterEach(() => {
 });
 
 describe('autonomous Worker topic memory', () => {
+  it('keeps Antigravity passive observations readable without idle or cross-topic work', async () => {
+    vi.stubEnv('LARK_MEMORY_AFTER_RUN_ONLY', undefined);
+    const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', async () => '{}', {}, 'antigravity');
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('LARK_MEMORY_BACKGROUND', '1');
+      const maintain = vi.spyOn(runtime, 'maintain').mockResolvedValue(true);
+      runtime.startIdle();
+      for (const scope of ['passive', 'active']) {
+        runtime.store.ingest(scope, { origin: 'message:' + scope, kind: 'message', content: 'previous decision' });
+      }
+      await vi.advanceTimersByTimeAsync(90000);
+      expect((await runtime.prepare('passive')).prompt).toContain('previous decision');
+      expect(maintain).not.toHaveBeenCalled();
+      await runtime.maintainAfterRun('active');
+      expect(maintain).toHaveBeenCalledWith(runtime.store.topic('active').id, false, 1);
+      vi.stubEnv('LARK_MEMORY_BACKGROUND', '0');
+      await runtime.maintainAfterRun('active');
+      expect(maintain).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      await runtime.close();
+    }
+  });
+  it('uses the adapter rather than the worker name for idle maintenance', async () => {
+    vi.stubEnv('LARK_MEMORY_AFTER_RUN_ONLY', undefined);
+    vi.stubEnv('LARK_MEMORY_BACKGROUND', '1');
+    const runtime = new WorkerMemoryRuntime(root(), 'antigravity', 'tenant', async () => '{}', {}, 'codex');
+    vi.useFakeTimers();
+    try {
+      const maintain = vi.spyOn(runtime, 'maintain').mockResolvedValue(true);
+      runtime.startIdle();
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(maintain).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      await runtime.close();
+    }
+  });
   it('survives restart, deduplicates source IDs, and keeps identical legitimate messages', () => {
     const path = root(), first = store(path);
     const event = first.ingest('chat:thread', { origin: 'message:1', kind: 'message', content: '同一句话', actor: 'human' });

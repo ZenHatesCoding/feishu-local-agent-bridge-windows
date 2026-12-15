@@ -1463,7 +1463,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
           extractCollaborationHandoff(renderText(finalAnswerOnlyState(collaborationFinalState))).visibleContent,
         ),
       );
-      if (process.env.LARK_MEMORY_BACKGROUND !== '0') void localTopicLedger.memory?.maintain().catch(() => {});
+      void localTopicLedger.memory?.maintainAfterRun(scope).catch(() => {});
       ownerMention = (await recordCollaborationResult(collaborationFinalState))?.ownerMention;
     }
     if (replyMode === 'text' && collaborationFinalState) {

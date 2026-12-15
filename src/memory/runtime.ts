@@ -15,19 +15,29 @@ export class WorkerMemoryRuntime {
   private timer?: ReturnType<typeof setInterval>;
   private calls: number[] = [];
   private stopped = false;
+  private readonly afterRunOnly: boolean;
   readonly skillPath?: string;
   constructor(root: string, owner: string, tenant: string, private readonly synthesize?: MemorySynthesizer, limits: Partial<MemoryLimits> = {}, host?: string) {
     this.store = new MemoryStore(root, owner, tenant, limits);
-    this.skillPath = installWorkerMemorySkill(root, host ?? process.env.LARK_MEMORY_HOST ?? 'codex');
+    const adapter = host ?? process.env.LARK_MEMORY_HOST ?? 'codex';
+    this.afterRunOnly = adapter === 'antigravity' || process.env.LARK_MEMORY_AFTER_RUN_ONLY === '1';
+    this.skillPath = installWorkerMemorySkill(root, adapter);
     mkdirSync(join(root, 'jobs'), { recursive: true });
     mkdirSync(join(root, 'bindings'), { recursive: true });
   }
   startIdle(isIdle: () => boolean = () => true): void {
-    if (!this.synthesize || this.timer || process.env.LARK_MEMORY_BACKGROUND === '0') return;
+    if (!this.synthesize || this.timer || process.env.LARK_MEMORY_BACKGROUND === '0'
+      || this.afterRunOnly) return;
     this.timer = setInterval(() => {
       if (isIdle()) void this.maintain().catch(() => {});
     }, 30000);
     this.timer.unref();
+  }
+  async maintainAfterRun(scope: string): Promise<boolean> {
+    if (this.stopped || !this.synthesize || process.env.LARK_MEMORY_BACKGROUND === '0') return false;
+    if (!this.afterRunOnly) return this.maintain();
+    const topic = this.store.topic(scope);
+    return this.maintain(topic.id, false, topic.next_seq - 1);
   }
   async close(): Promise<void> {
     this.stopped = true;
