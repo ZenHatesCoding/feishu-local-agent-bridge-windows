@@ -16,9 +16,13 @@ import type {
   AgentRunOptions,
 } from '../types';
 import { buildCodexArgs } from './argv';
+import { resolveCodexBinary } from './binary';
 import { CodexJsonlTranslator, type CodexFinishReason } from './jsonl';
+import { startCodexAppServer } from './app-server';
 
 export interface CodexAdapterOptions {
+  /** Compatibility mode for explicit exec integrations without an app-server. */
+  liveUpdates?: boolean;
   binary: string;
   profileStateDir: string;
   codexHome?: string;
@@ -45,9 +49,11 @@ export class CodexAdapter implements AgentAdapter {
   private readonly sandbox: SandboxMode;
   private readonly defaultStopGraceMs: number;
   private readonly larkChannel: LarkChannelEnvContext | undefined;
+  private readonly liveUpdates: boolean;
   private botIdentity: AgentBotIdentity | undefined;
 
   constructor(opts: CodexAdapterOptions) {
+    this.liveUpdates = opts.liveUpdates !== false;
     this.binary = opts.binary;
     this.profileStateDir = opts.profileStateDir;
     this.codexHome = opts.codexHome;
@@ -68,11 +74,12 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async checkAvailability(): Promise<AgentAvailability> {
+    const binary = resolveCodexBinary(this.binary);
     return checkAgentAvailability({
       agentId: 'codex',
       agentName: 'Codex CLI',
-      command: this.binary,
-      binaryPath: this.binary,
+      command: binary,
+      binaryPath: binary,
     });
   }
 
@@ -93,14 +100,19 @@ export class CodexAdapter implements AgentAdapter {
       throw new Error('cwd is required for CodexAdapter.run');
     }
 
+    const binary = resolveCodexBinary(this.binary);
     const args = buildCodexArgs({
       cwd: opts.cwd,
-      sandbox: opts.sandbox ?? this.sandbox,
-      threadId: opts.threadId,
+      sandbox: opts.memoryMode ? 'read-only' : opts.sandbox ?? this.sandbox,
+      threadId: opts.memoryMode ? undefined : opts.threadId,
       images: opts.images,
       ignoreUserConfig: this.ignoreUserConfig,
       ignoreRules: this.ignoreRules,
     });
+    if (process.platform === 'win32' && /[/\\]codex\.exe$/i.test(binary)) {
+      // A user config may still export a removed App version to shell tools.
+      args.splice(1, 0, '-c', `shell_environment_policy.set.CODEX_CLI_PATH=${JSON.stringify(binary)}`);
+    }
     const envOverrides: NodeJS.ProcessEnv = {
       ...buildLarkChannelEnv(this.larkChannel),
       ...opts.env,
@@ -110,7 +122,10 @@ export class CodexAdapter implements AgentAdapter {
     } else if (!this.inheritCodexHome) {
       envOverrides.CODEX_HOME = join(this.profileStateDir, 'codex-home');
     }
-    const child = spawnProcess(this.binary, args, {
+    if (!opts.memoryMode && !this.ignoreUserConfig && this.liveUpdates) {
+      return startCodexAppServer(binary, { ...opts, sandbox: opts.sandbox ?? this.sandbox, prompt: prefixBridgeSystemPrompt(opts.prompt, this.botIdentity) }, mergeProcessEnv(process.env, envOverrides), this.ignoreRules);
+    }
+    const child = spawnProcess(binary, args, {
       cwd: opts.cwd,
       env: mergeProcessEnv(process.env, envOverrides),
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -154,7 +169,7 @@ export class CodexAdapter implements AgentAdapter {
     child.stdin.on('error', (err) => {
       log.warn('agent', 'stdin-error', { message: err.message });
     });
-    child.stdin.end(prefixBridgeSystemPrompt(opts.prompt, this.botIdentity), 'utf8');
+    child.stdin.end(opts.memoryMode ? opts.prompt : prefixBridgeSystemPrompt(opts.prompt, this.botIdentity), 'utf8');
 
     const stopGraceMs = opts.stopGraceMs ?? this.defaultStopGraceMs;
 
@@ -241,7 +256,12 @@ async function* createEventStream(
       } catch {
         continue;
       }
-      yield* translator.translate(parsed);
+      const translated = translator.translate(parsed);
+      if (translated.length === 0) {
+        yield { type: 'activity', summary: 'agent stream active' };
+      } else {
+        yield* translated;
+      }
     }
   } finally {
     if (silentExitTimer) clearTimeout(silentExitTimer);

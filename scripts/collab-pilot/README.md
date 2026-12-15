@@ -28,6 +28,11 @@ on a PowerShell, Codex, or ChatGPT window, and an exited component is started
 again automatically. `Start-CollabPilot.ps1` remains useful for temporary runs
 and development, but is not the durable cross-terminal startup path.
 
+The logon startup path also installs the named Hermes collaboration Hook before
+starting its detached gateway. A detached Hermes gateway is healthy even though
+its short-lived launcher has exited; Pilot keeps the Hook in place and reports
+the gateway separately instead of treating that exit as a failed Bot start.
+
 The repository supplies the Hub and orchestration. Users supply installed and
 logged-in agents, Feishu apps/profiles and real launch commands.
 
@@ -44,3 +49,11 @@ proxy and passes it only to Antigravity. The Feishu connection remains direct
 through `LARK_CHANNEL_DISABLE_PROXY=1`. If Feishu reports `Authentication
 required` while the desktop client is already logged in, verify that the
 Windows proxy is running and restart only that agent.
+
+Worker memory: [operations](../../docs/WORKER_MEMORY.md). Restart one bot with Restart-CollabAgent.ps1 -Agent <id>.
+
+Antigravity App execution: [Sidecar installation, lifecycle and rollback](../../docs/ANTIGRAVITY_DESKTOP.md). Pilot desktop deployments must set the explicit transport and runtime-root environment fields; startup failure does not restore the CLI.
+
+Repair steps are independently bounded and preserve registered Bots on timeout.
+App-managed Codex paths refresh at startup and before each task; explicit custom
+installations stay pinned. See [Windows operations](../../docs/WINDOWS_OPERATIONS.md).

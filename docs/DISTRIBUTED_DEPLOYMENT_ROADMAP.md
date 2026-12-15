@@ -21,12 +21,26 @@ cross-node artifact retrieval and production-grade dispatch remain roadmap work.
 
 ## Capability Status And Target
 
+### Active branch acceptance tracking
+
+`develop/hub` and `develop/worker` carry active fixes; `release/hub` and
+`release/worker` are separate deployment baselines, not aliases for development.
+Recent development includes multi-marker dispatch (one authorization/mention per
+target), App Sidecar orphan fencing, bounded supervisor repairs, and Worker topic
+memory. Delegation nesting is separate from autonomous round trips; memory
+preparation uses explicit bounded retrieval without waiting for synthesis.
+See [Design](./DESIGN.md), [Worker memory](./WORKER_MEMORY.md), and
+[App Worker](./ANTIGRAVITY_DESKTOP.md) for the maintained contracts.
+Automated tests and a local restart do not promote a release or establish real
+second-PC acceptance. Release promotion must explicitly carry the corresponding
+code, paired operations docs and acceptance evidence; archives remain frozen.
+
 | Capability | Status | Correct target |
 | --- | --- | --- |
 | Bots send/receive in one Feishu group | Implemented | Every Bridge connects to Feishu independently |
 | Real Bot-to-Bot mentions | Implemented | Each app configures bot-message permission and group admission |
 | Shared text task context | Implemented | `all` and `worker` nodes use one Hub `publicUrl` |
-| Bounded prompt projection | Implemented | Original requirement, recent semantic events, on-demand Artifacts |
+| Local observed-topic ledger and on-demand context | Implemented | Each node records only what it observed; prompts carry current dispatch and a local query entry point |
 | Dispatch, ownership and visibility | P0 implemented | Each authenticated principal operates only its Agent identity |
 | PPT/PDF/Word artifact sharing | Locator implemented; download planned | Feishu locator plus receiver-side materialization |
 | Shared code workspace state | Registration implemented; retrieval planned | Git repository, commit and path locator |
@@ -128,28 +142,19 @@ path may be a node cache path, never shared truth.
 
 ## Context, Memory And Token Scaling
 
-JSONL currently grows indefinitely, startup replays it and hot task/dispatch/
-idempotency indexes stay in memory. Topics are isolated. The implemented prompt
-projection keeps the original requirement, eight recent semantic events and a
-twenty-item Artifact catalog; complete Artifact records are selected on demand.
-A resumed native Agent session may still retain earlier turns independently.
+The Hub retains its append-only coordination ledger and in-memory protocol indexes.
+Each Worker now owns a separate SQLite observation ledger and bounded topic-memory
+projection: sourced task state, hierarchical summaries, recent originals and
+budgeted retrieval. Consolidation runs on batched observations during idle periods,
+never on the business preparation critical path. Original observations remain
+available through source references; failed maintenance retains them and reports
+memory debt instead of silently omitting history.
 
-The target projection is:
-
-```text
-complete append-only source ledger
-  -> source-sequenced summary checkpoint
-  -> recent original events
-  -> current dispatch and active artifacts
-  -> Agent prompt
-```
-
-The bounded recent-event window and mechanical-event omission are implemented.
-Add task cursors, token metrics, summary checkpoint provenance, native-session
-compaction and cold-task archival. The source ledger is never deleted by prompt
-projection. Semantic summaries record producer, covered
-sequence range and source cursor. JSONL remains sufficient for a single-Hub
-MVP; SQLite or PostgreSQL later provides transactions and uniqueness constraints.
+See [Worker memory operations](./WORKER_MEMORY.md) and the
+[design contract](./plans/WORKER_TOPIC_MEMORY.md). Standard bridges start fresh
+native runs. Hermes native-session compaction remains host-owned. Hub cold-task
+archival and database migration remain separate roadmap work; Worker SQLite does
+not migrate the Hub. Local host verification is not second-PC memory acceptance.
 
 ## Delivery Phases
 

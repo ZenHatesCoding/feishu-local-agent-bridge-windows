@@ -1,11 +1,14 @@
 import type {
   LarkChannel,
   LarkChannelOptions,
+  MentionInfo,
   NormalizedMessage,
+  SendOptions,
 } from '@larksuite/channel';
 import { createLarkChannel } from '@larksuite/channel';
+import { hasGroupMsgScope } from './app-scope';
 import { dirname, join } from 'node:path';
-import { antigravityCapability, claudeCapability, codexCapability, deepSeekHarnessCapability, effectiveReplyMode } from '../agent/capability';
+import { capabilityForProfile, effectiveReplyMode } from '../agent/capability';
 import {
   buildAgentPrompt,
   type BridgePromptInteractiveCard,
@@ -22,10 +25,11 @@ import {
   initialState,
   markIdleTimeout,
   markInterrupted,
+  markRunProgress,
   reduce,
   type RunState,
 } from '../card/run-state';
-import { renderText } from '../card/text-renderer';
+import { renderProgressText, renderText } from '../card/text-renderer';
 import { tryHandleCommand, type Controls } from '../commands';
 import type { AppConfig } from '../config/schema';
 import {
@@ -75,6 +79,8 @@ import {
   type BridgeCollaborationAdapter,
 } from '../collab/bridge-adapter';
 import { stripRawFeishuMentionTokens } from '../collab/mentions';
+import { LocalTopicLedger } from '../collab/local-topic-ledger';
+import { createMemorySynthesizer } from '../memory/runtime';
 
 const DEBOUNCE_MS = 600;
 const STREAM_TERMINAL_GRACE_MS = 3000;
@@ -179,7 +185,7 @@ export interface StartChannelDeps {
   sessionCatalog?: SessionCatalog;
   workspaces: WorkspaceStore;
   controls: Controls;
-  appPaths?: Pick<AppPaths, 'secretsFile' | 'keystoreSaltFile' | 'mediaDir'>;
+  appPaths?: Pick<AppPaths, 'rootDir' | 'secretsFile' | 'keystoreSaltFile' | 'mediaDir'>;
 }
 
 export async function startChannel(deps: StartChannelDeps): Promise<BridgeChannel> {
@@ -193,10 +199,26 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   const pool = new ProcessPool(() => getMaxConcurrentRuns(controls.cfg));
   const executor = new RunExecutor({ agent, pool, activeRuns });
   const collaboration = bridgeCollaborationFromEnv();
+  const localTopicLedger = new LocalTopicLedger(
+    process.env.LARK_COLLAB_NODE_LEDGER_ROOT
+      ?? deps.appPaths?.rootDir
+      ?? process.env.LARK_CHANNEL_HOME
+      ?? join(process.cwd(), '.lark-channel'),
+    process.env.LARK_MEMORY_ENABLED === '1' ? {
+      memoryRoot: process.env.LARK_MEMORY_ROOT ?? join(deps.appPaths?.rootDir ?? process.env.LARK_CHANNEL_HOME ?? join(process.cwd(), '.lark-channel'), 'profiles', controls.profile, 'memory'),
+      owner: process.env.LARK_COLLAB_AGENT_ID ?? controls.profile,
+      tenant: process.env.LARK_COLLAB_TENANT_KEY ?? controls.profileConfig.accounts.app.id,
+      host: agent.id,
+      synthesize: createMemorySynthesizer(agent),
+    } : undefined,
+  );
+  await localTopicLedger.load();
+  localTopicLedger.memory?.startIdle(() => activeRuns.snapshot().length === 0);
   const collaborationRuns = new Map<string, {
     promptContext: string;
     taskId: string;
     dispatchId?: string;
+    dispatchReason?: 'mention' | 'fanout' | 'reply' | 'handoff' | 'ask' | 'return';
   }>();
 
   // Resolve the App Secret to plaintext. The config field can be a literal
@@ -323,6 +345,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
           mode,
           collaboration,
           collaborationRuns,
+          localTopicLedger,
         });
       } catch (err) {
         log.fail('flush', err);
@@ -355,6 +378,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
           pool,
           collaboration,
           collaborationRuns,
+          localTopicLedger,
         }),
       ).catch((err) => log.fail('intake', err));
     },
@@ -432,6 +456,15 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   });
 
   await channel.connect();
+  if (collaboration || localTopicLedger.memory) {
+    void hasGroupMsgScope(channel, cfg.accounts.app.id).then(has => {
+      if (has === false) log.warn('context', 'group-observation-incomplete', {
+        profile: controls.profile,
+        reason: 'Missing all-group-message receive permission; unmentioned group history cannot reach the ledger',
+        requiredScope: 'im:message.group_msg',
+      });
+    }).catch(() => {});
+  }
   const ownerRefresh = createOwnerRefreshController({
     controls,
     source: channel,
@@ -480,6 +513,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       ownerRefresh.stop();
       knownChatsRefresh.stop();
       keepalive.stop();
+      await localTopicLedger.memory?.close();
       pending.cancelAll();
       const [disconnectResult, stopAllResult, ...flushResults] = await Promise.allSettled([
         channel.disconnect(),
@@ -559,6 +593,7 @@ interface IntakeDeps {
     taskId: string;
     dispatchId?: string;
   }>;
+  localTopicLedger: LocalTopicLedger;
 }
 
 type LogThreadModeOverride = (input: {
@@ -584,6 +619,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     pool,
     collaboration,
     collaborationRuns,
+    localTopicLedger,
   } = deps;
   const preview = msg.content.length > 80 ? `${msg.content.slice(0, 80)}…` : msg.content;
   // Resolve scope (and underlying chat mode) once at intake — every
@@ -634,6 +670,8 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     return;
   }
 
+  await localTopicLedger.recordMessage(scope, msg);
+
   // Group-mention policy. p2p is always unrestricted; in groups (regular and
   // topic) we drop messages that don't @bot when the user has opted into the
   // quiet-by-default behavior. Slash commands are NOT exempt — the user
@@ -645,6 +683,9 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     getRequireMentionInGroup(controls.cfg) &&
     !msg.mentionedBot
   ) {
+    // Quiet messages are observations, not execution requests. They still
+    // belong in the same Hub conversation as a later explicit mention.
+    await collaboration?.intake(msg, { observeOnly: true });
     log.info('intake', 'skip-no-mention', { scope, chatType: msg.chatType });
     return;
   }
@@ -677,8 +718,10 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     return;
   }
 
+  let updateAuthority: Awaited<ReturnType<BridgeCollaborationAdapter['intake']>> | undefined;
   if (collaboration) {
     const decision = await collaboration.intake(msg);
+    updateAuthority = decision;
     log.info('collab', decision.respond ? 'routed' : 'recorded-only', {
       scope,
       taskId: decision.taskId,
@@ -691,10 +734,29 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
         promptContext: decision.promptContext,
         taskId: decision.taskId,
         ...(decision.dispatchId ? { dispatchId: decision.dispatchId } : {}),
+        ...(decision.dispatchReason ? { dispatchReason: decision.dispatchReason } : {}),
       });
     }
   }
 
+  const active = activeRuns.get(scope);
+  const rawSender = (msg.raw as { sender?: { sender_type?: string } } | undefined)?.sender?.sender_type;
+  const isBotReturn = (rawSender === 'app' || rawSender === 'bot') && updateAuthority?.dispatchReason === 'return';
+  const explicitlyQueued = /^\s*\/queue\b|做完.{0,20}再|另外(?:再)?(?:做|开)(?:一个|一份)/i.test(msg.content);
+  if (active?.updateInput && (!active.updateTaskId || active.updateTaskId === updateAuthority?.taskId) && !isBotReturn && !explicitlyQueued && msg.resources.length === 0 && updateAuthority?.dispatchReason !== 'fanout') {
+    try {
+      await active.updateInput(msg.content, updateAuthority, msg.messageId);
+      collaborationRuns.delete(msg.messageId);
+    } catch (error) {
+      log.warn('run', 'input-update-failed', { scope, error: error instanceof Error ? error.message : 'unavailable' });
+      if (collaboration && updateAuthority?.dispatchId && updateAuthority.taskId) await collaboration.finishRun(updateAuthority.taskId, '', `update-failed:${msg.messageId}`, updateAuthority.dispatchId, false).catch(() => {});
+      collaborationRuns.delete(msg.messageId);
+      await channel.send(msg.chatId, { markdown: '当前任务的原生更新未获确认，已请求停止旧运行；未自动重发，以免重复执行。已有成果保留，请确认状态后继续。' }, { replyTo: msg.messageId, ...(msg.threadId ? { replyInThread: true } : {}) });
+      return;
+    }
+    await channel.send(msg.chatId, { markdown: '已将这条补充／修正送入当前任务，保留已有成果继续执行。' }, { replyTo: msg.messageId, ...(msg.threadId ? { replyInThread: true } : {}) });
+    return;
+  }
   const size = pending.push(scope, msg);
   log.info('intake', 'queued', { scope, queueSize: size, debounceMs: DEBOUNCE_MS });
 }
@@ -718,7 +780,9 @@ interface RunBatchDeps {
     promptContext: string;
     taskId: string;
     dispatchId?: string;
+    dispatchReason?: 'mention' | 'fanout' | 'reply' | 'handoff' | 'ask' | 'return';
   }>;
+  localTopicLedger: LocalTopicLedger;
 }
 
 async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
@@ -738,6 +802,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     mode,
     collaboration,
     collaborationRuns,
+    localTopicLedger,
   } = deps;
   if (batch.length === 0) return;
   const firstMsg = batch[0];
@@ -751,6 +816,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     m.resources.map((r) => ({ messageId: m.messageId, resource: r })),
   );
   const attachments = await media.resolve(resourceItems, controls.profileConfig.attachments);
+  await localTopicLedger.recordAttachments(scope, attachments);
   if (attachments.length > 0) {
     log.info('media', 'resolved', { count: attachments.length });
     for (const attachment of attachments) {
@@ -797,7 +863,18 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   if (collaboration && collaborationRun && attachments.length > 0) {
     await collaboration.recordAttachments(collaborationRun.taskId, attachments);
   }
-  const prompt = buildPrompt(
+  let memoryPrepared: Awaited<ReturnType<NonNullable<LocalTopicLedger['memory']>['prepare']>> | undefined;
+  if (localTopicLedger.memory) {
+    try {
+      memoryPrepared = await localTopicLedger.memory.prepare(scope, { excludeOrigins: batch.map(message => `message:${message.messageId}`) });
+    } catch (error) {
+      log.warn('memory', 'prepare-blocked', { error: error instanceof Error ? error.message : 'unavailable' });
+      if (collaboration && collaborationRun?.dispatchId) await collaboration.finishRun(collaborationRun.taskId, '', `memory-blocked:${lastMsg.messageId}`, collaborationRun.dispatchId, false).catch(() => {});
+      await channel.send(chatId, { markdown: '本话题的历史记忆尚未整理完成，暂未开始依赖历史的执行。原始记录仍保留，后台会重试；可通过本机 memory status 检查整理状态。' }, { replyTo: lastMsg.messageId, ...(threadId ? { replyInThread: true } : {}) });
+      return;
+    }
+  }
+  const prompt = (memoryPrepared ? `${memoryPrepared.prompt}\n\n` : '') + buildPrompt(
     batch,
     attachments,
     quotes,
@@ -832,14 +909,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     actorId: firstMsg.senderId,
     ...(threadId ? { threadId } : {}),
   };
-  const capability =
-    controls.profileConfig.agentKind === 'codex'
-      ? codexCapability(controls.profileConfig)
-      : controls.profileConfig.agentKind === 'antigravity'
-        ? antigravityCapability(controls.profileConfig)
-        : controls.profileConfig.agentKind === 'deepseek-harness'
-          ? deepSeekHarnessCapability(controls.profileConfig)
-        : claudeCapability(controls.profileConfig);
+  const capability = capabilityForProfile(controls.profileConfig);
   let flow: Awaited<ReturnType<typeof startRunFlow>>;
   try {
     flow = await startRunFlow({
@@ -856,12 +926,16 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     executor,
     now: Date.now(),
     stopGraceMs: getAgentStopGraceMs(controls.cfg),
-    env: collaborationRun ? {
+    freshContext: firstMsg.chatType !== 'p2p',
+    env: collaborationRun || memoryPrepared ? {
+      ...memoryPrepared?.env,
+      ...(collaborationRun ? {
       LARK_COLLAB_TASK_ID: collaborationRun.taskId,
       ...(collaborationRun.dispatchId ? { LARK_COLLAB_DISPATCH_ID: collaborationRun.dispatchId } : {}),
       LARK_COLLAB_CHAT_ID: chatId,
       ...(threadId ? { LARK_COLLAB_THREAD_ID: threadId } : {}),
       LARK_COLLAB_REPLY_TO: lastMsg.messageId,
+      } : {}),
     } : undefined,
     observability: {
       profile: controls.profile,
@@ -896,6 +970,28 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   const { execution, cwdRealpath: cwd } = flow;
   activePolicyFingerprints.set(scope, flow.policy.policyFingerprint);
   const handle = execution.handle;
+  const supersededDispatches = new Set<string>();
+  const acceptedInputs = new Map<string, Promise<void>>();
+  if (execution.run.steer) {
+    handle.updateTaskId = collaborationRun?.taskId;
+    handle.updateInput = (text, authority, messageId) => {
+      const inputId = messageId ?? authority?.dispatchId;
+      if (inputId && acceptedInputs.has(inputId)) return acceptedInputs.get(inputId)!;
+      const next = (handle.inputBarrier ?? Promise.resolve()).then(async () => {
+        if (collaborationRun && (!authority?.dispatchId || authority.taskId !== collaborationRun.taskId)) throw Error('Task update authorization does not match the active task');
+        try {
+          await execution.run.steer!(`${authority?.promptContext ?? ''}\n<current_task_update>\nThis updates the active task, not a separate queued job. Preserve usable work; latest instructions override conflicting earlier instructions. Do not publish superseded results.\n${text}\n</current_task_update>`);
+        } catch (error) { handle.inputUpdateFailed = true; await execution.stop().catch(() => {}); throw error; }
+        if (collaborationRun && authority?.dispatchId) {
+          if (collaborationRun.dispatchId) supersededDispatches.add(collaborationRun.dispatchId);
+          Object.assign(collaborationRun, { dispatchId: authority.dispatchId, dispatchReason: authority.dispatchReason, promptContext: authority.promptContext });
+        }
+      });
+      handle.inputBarrier = next.catch(() => {});
+      if (inputId) acceptedInputs.set(inputId, next);
+      return next;
+    };
+  }
   const eventStream = execution.subscribe();
   if (flow.resumeFrom) {
     log.info('session', 'resume', { sessionId: flow.resumeFrom, cwd });
@@ -932,10 +1028,17 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     log.info('flush', 'idle-watchdog', { idleTimeoutMs });
   }
 
-  const replyMode = effectiveReplyMode(capability, getMessageReplyMode(controls.cfg));
+  // A consultation result must carry its one real owner mention on the final
+  // result message.  Streaming has already created a message before the Hub
+  // can atomically resolve the current owner, so consultation runs always use
+  // the final text path.
+  const isConsultationRun = collaborationRun?.dispatchReason === 'ask';
+  const replyMode = isConsultationRun
+    ? 'text'
+    : effectiveReplyMode(capability, getMessageReplyMode(controls.cfg));
   log.info('flush', 'reply-mode', { mode: replyMode });
   const cotMessages = getCotMessages(controls.cfg);
-  const cotEnabled = cotMessages !== 'off';
+  const cotEnabled = !isConsultationRun && cotMessages !== 'off';
 
   // Re-read prefs on every flush so toggling /config mid-stream takes
   // effect immediately. Cheap object lookups, no allocation when on.
@@ -969,68 +1072,210 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     cotEnabled || replyMode === 'card' ? undefined : addWorkingReaction(channel, lastMsg.messageId);
   let collaborationFinalState: RunState | undefined;
   let collaborationFinalized = false;
+  let lastStandaloneProgressMinutes = 0;
+  const sendStandaloneProgress = async (state: RunState): Promise<void> => {
+    if (
+      state.terminal !== 'running' ||
+      !state.progress ||
+      state.progress.elapsedMinutes <= lastStandaloneProgressMinutes
+    ) {
+      return;
+    }
+    lastStandaloneProgressMinutes = state.progress.elapsedMinutes;
+    await channel.send(chatId, { markdown: renderProgressText(state.progress) }, sendOpts);
+  };
 
-  const recordCollaborationResult = async (state: RunState): Promise<void> => {
+  const retryMalformedCollaborationMarker = async (
+    correctionPrompt: string,
+  ): Promise<{ state: RunState; runId: string } | undefined> => {
+    let retryFlow: Awaited<ReturnType<typeof startRunFlow>> | undefined;
+    for (let attempt = 0; attempt < 16; attempt += 1) {
+      retryFlow = await startRunFlow({
+        scopeId: scope,
+        scope: scopeContext,
+        prompt: correctionPrompt,
+        attachments: [],
+        access: accessDecision,
+        capability,
+        profileConfig: controls.profileConfig,
+        sessions,
+        sessionCatalog,
+        workspaces,
+        executor,
+        now: Date.now(),
+        stopGraceMs: getAgentStopGraceMs(controls.cfg),
+        freshContext: false,
+        env: {
+          LARK_COLLAB_TASK_ID: collaborationRun!.taskId,
+          LARK_COLLAB_DISPATCH_ID: collaborationRun!.dispatchId,
+          LARK_COLLAB_CHAT_ID: chatId,
+          ...(threadId ? { LARK_COLLAB_THREAD_ID: threadId } : {}),
+          LARK_COLLAB_REPLY_TO: lastMsg.messageId,
+        },
+        observability: {
+          profile: controls.profile,
+          agent: capability.agentId,
+          source: 'im',
+          stage: 'collaboration-marker-correction',
+        },
+      });
+      if (retryFlow.ok || retryFlow.rejectReason.code !== 'run-already-active') break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    const acceptedRetry = retryFlow;
+    if (!acceptedRetry?.ok) {
+      log.warn('collab', 'marker-correction-unavailable', {
+        taskId: collaborationRun!.taskId,
+        reason: acceptedRetry?.rejectReason.code,
+      });
+      return undefined;
+    }
+
+    const retryRecordSession = (evt: AgentEvent): void => {
+      recordRunSessionEvent({
+        scopeId: scope,
+        sessions,
+        sessionCatalog,
+        capability,
+        policy: acceptedRetry.policy,
+        event: evt,
+      });
+    };
+    const state = await processAgentStream(
+      acceptedRetry.execution.handle,
+      acceptedRetry.execution.subscribe(),
+      scope,
+      idleTimeoutMs,
+      retryRecordSession,
+      async () => {},
+    );
+    return { state, runId: acceptedRetry.execution.runId };
+  };
+
+  const recordCollaborationResult = async (
+    state: RunState,
+    runId = execution.runId,
+    originalVisibleContent?: string,
+  ): Promise<{ ownerMention?: MentionInfo } | undefined> => {
+    await handle.inputBarrier;
+    if (collaboration && collaborationRun) for (const dispatchId of supersededDispatches) {
+      await collaboration.finishRun(collaborationRun.taskId, '', `superseded:${execution.runId}:${dispatchId}`, dispatchId, false).catch(error => log.fail('collab-finalize', error));
+    }
+    supersededDispatches.clear();
     if (!collaboration || !collaborationRun?.dispatchId) return;
     const extracted = extractCollaborationHandoff(renderText(finalAnswerOnlyState(state)));
-    if (extracted.handoff) {
+    // A consulted Bot returns one result to the owner.  It must not create a
+    // second owner wake-up by emitting a reply marker itself; all adapters get
+    // this rule, independent of the underlying model or harness.
+    const ignoreControlMarker = collaborationRun.dispatchReason === 'ask'
+      && (extracted.handoff || extracted.reply || extracted.ask || extracted.malformed);
+    if (ignoreControlMarker) {
+      log.warn('collab', 'consultation-control-marker-ignored', {
+        taskId: collaborationRun.taskId,
+        dispatchId: collaborationRun.dispatchId,
+      });
+    }
+    if (extracted.malformed && !ignoreControlMarker) {
+      log.warn('collab', 'marker-validation-failed', {
+        taskId: collaborationRun.taskId,
+        kind: extracted.malformed.kind,
+        targetAgentId: extracted.malformed.targetAgentId,
+      });
       try {
-        const target = await collaboration.createHandoff({
+        const correctionPrompt = await collaboration.requestMarkerRepair({
           taskId: collaborationRun.taskId,
           dispatchId: collaborationRun.dispatchId,
-          targetAgentId: extracted.handoff.targetAgentId,
-          content: extracted.handoff.content,
-          runId: execution.runId,
+          runId,
+          ...extracted.malformed,
         });
-        await channel.send(chatId, { markdown: target.content }, {
-          ...sendOpts,
-          mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
-        });
+        const correction = await retryMalformedCollaborationMarker(correctionPrompt);
+        if (correction?.state.terminal === 'done') {
+          const corrected = extractCollaborationHandoff(renderText(finalAnswerOnlyState(correction.state)));
+          if (!corrected.malformed && (corrected.handoff || corrected.reply || corrected.ask)) {
+            await recordCollaborationResult(
+              correction.state,
+              correction.runId,
+              originalVisibleContent ?? extracted.visibleContent,
+            );
+            return;
+          }
+        }
       } catch (err) {
-        log.fail('collab-handoff', err);
-        await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, extracted.handoff.targetAgentId, err);
+        log.fail('collab-marker-repair', err);
+      }
+      await collaboration.finishRun(
+        collaborationRun.taskId,
+        originalVisibleContent ?? extracted.visibleContent,
+        runId,
+        collaborationRun.dispatchId,
+        false,
+      );
+      collaborationFinalized = true;
+      await channel.send(chatId, {
+        markdown: '协作转交格式校验失败：Hub 已要求当前 bot 重做一次，但仍未生成可执行的完整标签。',
+      }, sendOpts);
+      return;
+    }
+    for (const action of [extracted, ...(extracted.additionalActions ?? [])]) {
+      if (action.handoff && !ignoreControlMarker) {
+        try {
+          const target = await collaboration.createHandoff({
+            taskId: collaborationRun.taskId,
+            dispatchId: collaborationRun.dispatchId,
+            targetAgentId: action.handoff.targetAgentId,
+            content: action.handoff.content,
+            runId,
+          });
+          await channel.send(chatId, { markdown: target.content }, {
+            ...sendOpts,
+            mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
+          });
+        } catch (err) {
+          log.fail('collab-handoff', err);
+          await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, action.handoff.targetAgentId, err);
+        }
+      }
+      if (action.reply && !ignoreControlMarker) {
+        try {
+          const target = await collaboration.createReply({
+            taskId: collaborationRun.taskId,
+            dispatchId: collaborationRun.dispatchId,
+            targetAgentId: action.reply.targetAgentId,
+            content: action.reply.content,
+            runId,
+          });
+          await channel.send(chatId, { markdown: target.content }, {
+            ...sendOpts,
+            mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
+          });
+        } catch (err) {
+          log.fail('collab-reply', err);
+          await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, action.reply.targetAgentId, err);
+        }
+      }
+      if (action.ask && !ignoreControlMarker) {
+        try {
+          const target = await collaboration.createAsk({
+            taskId: collaborationRun.taskId,
+            dispatchId: collaborationRun.dispatchId,
+            targetAgentId: action.ask.targetAgentId,
+            content: action.ask.content,
+            runId,
+          });
+          await channel.send(chatId, { markdown: target.content }, {
+            ...sendOpts,
+            mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
+          });
+        } catch (err) {
+          log.fail('collab-ask', err);
+          await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, action.ask.targetAgentId, err);
+        }
       }
     }
-    if (extracted.reply) {
-      try {
-        const target = await collaboration.createReply({
-          taskId: collaborationRun.taskId,
-          dispatchId: collaborationRun.dispatchId,
-          targetAgentId: extracted.reply.targetAgentId,
-          content: extracted.reply.content,
-          runId: execution.runId,
-        });
-        await channel.send(chatId, { markdown: target.content }, {
-          ...sendOpts,
-          mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
-        });
-      } catch (err) {
-        log.fail('collab-reply', err);
-        await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, extracted.reply.targetAgentId, err);
-      }
-    }
-    if (extracted.ask) {
-      try {
-        const target = await collaboration.createAsk({
-          taskId: collaborationRun.taskId,
-          dispatchId: collaborationRun.dispatchId,
-          targetAgentId: extracted.ask.targetAgentId,
-          content: extracted.ask.content,
-          runId: execution.runId,
-        });
-        await channel.send(chatId, { markdown: target.content }, {
-          ...sendOpts,
-          mentions: [{ key: target.openId, openId: target.openId, name: target.displayName, isBot: true }],
-        });
-      } catch (err) {
-        log.fail('collab-ask', err);
-        await sendCollaborationDeliveryFailure(channel, chatId, sendOpts, extracted.ask.targetAgentId, err);
-      }
-    }
-    await collaboration.finishRun(
+    const finalization = await collaboration.finishRun(
       collaborationRun.taskId,
-      stripRawFeishuMentionTokens(extracted.visibleContent),
-      execution.runId,
+      stripRawFeishuMentionTokens(originalVisibleContent ?? extracted.visibleContent),
+      runId,
       collaborationRun.dispatchId,
       state.terminal === 'done',
     );
@@ -1039,8 +1284,17 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       taskId: collaborationRun.taskId,
       dispatchId: collaborationRun.dispatchId,
       status: state.terminal === 'done' ? 'completed' : 'failed',
-      chars: stripRawFeishuMentionTokens(extracted.visibleContent).length,
+      chars: stripRawFeishuMentionTokens(originalVisibleContent ?? extracted.visibleContent).length,
     });
+    if (!finalization.returnTarget) return;
+    return {
+      ownerMention: {
+        key: finalization.returnTarget.openId,
+        openId: finalization.returnTarget.openId,
+        name: finalization.returnTarget.displayName,
+        isBot: true,
+      },
+    };
   };
 
   try {
@@ -1064,7 +1318,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
           scope,
           idleTimeoutMs,
           recordSession,
-          async () => {},
+          sendStandaloneProgress,
         );
         await cotDone;
         if (cotPublisher.degradedReason) {
@@ -1186,29 +1440,44 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
         },
       });
     } else {
-      // text mode: drain the agent stream without sending anything during
-      // the run, then post the final rendered text once as a plain markdown
-      // (msg_type=post) message — no card, no streaming, no typewriter.
+      // text mode: keep the final answer as one plain markdown post. Long
+      // runs may emit the common five-minute liveness notice while the final
+      // batch is still pending; there is still no empty answer stream.
       const finalState = await processAgentStream(
         handle,
         eventStream,
         scope,
         idleTimeoutMs,
         recordSession,
-        async () => {},
+        sendStandaloneProgress,
       );
       collaborationFinalState = finalState;
+    }
+    await handle.inputBarrier;
+    let ownerMention: MentionInfo | undefined;
+    if (collaborationFinalState) {
+      await localTopicLedger.recordBotResult(
+        scope,
+        execution.runId,
+        stripRawFeishuMentionTokens(
+          extractCollaborationHandoff(renderText(finalAnswerOnlyState(collaborationFinalState))).visibleContent,
+        ),
+      );
+      void localTopicLedger.memory?.maintainAfterRun(scope).catch(() => {});
+      ownerMention = (await recordCollaborationResult(collaborationFinalState))?.ownerMention;
+    }
+    if (replyMode === 'text' && collaborationFinalState) {
       await sendFinalReply({
         channel,
         chatId,
         scope,
-        state: filterForPrefs(finalState),
+        state: filterForPrefs(collaborationFinalState),
         replyMode,
         sendOpts,
         cardRenderOptions,
+        ...(ownerMention ? { mentions: [ownerMention] } : {}),
       });
     }
-    if (collaborationFinalState) await recordCollaborationResult(collaborationFinalState);
   } catch (err) {
     log.fail('stream', err);
     if (collaboration && collaborationRun?.dispatchId && !collaborationFinalized) {
@@ -1234,18 +1503,25 @@ async function sendFinalReply(input: {
   replyMode: ReturnType<typeof getMessageReplyMode>;
   sendOpts: { replyTo: string; replyInThread?: boolean };
   cardRenderOptions: { signCallback?: (action: string) => string };
+  mentions?: MentionInfo[];
 }): Promise<void> {
   const body = stripRawFeishuMentionTokens(extractCollaborationHandoff(renderText(input.state)).visibleContent);
+  const sendOpts: SendOptions & { replyTo: string } = input.mentions?.length
+    ? { ...input.sendOpts, mentions: input.mentions }
+    : input.sendOpts;
 
   if (input.replyMode === 'card') {
     const result = await input.channel.send(
       input.chatId,
       { card: renderCard(input.state, input.cardRenderOptions) },
-      input.sendOpts,
+      sendOpts,
     );
     log.info('outbound', 'sent', outboundLogFields(input, 'card', body, result));
   } else if (input.replyMode === 'markdown') {
-    if (body.trim()) {
+    if (body.trim() && input.mentions?.length) {
+      const result = await sendMarkdownReply(input.channel, input.chatId, body, sendOpts);
+      log.info('outbound', 'sent', outboundLogFields(input, 'markdown', body, result));
+    } else if (body.trim()) {
       try {
         await input.channel.stream(
           input.chatId,
@@ -1254,19 +1530,19 @@ async function sendFinalReply(input: {
               await ctrl.setContent(body);
             },
           },
-          input.sendOpts,
+          sendOpts,
         );
         log.info('outbound', 'sent', outboundLogFields(input, 'markdown-stream', body));
       } catch (err) {
         log.warn('outbound', 'markdown-stream-fallback', {
           err: err instanceof Error ? err.message : String(err),
         });
-        const result = await sendMarkdownReply(input.channel, input.chatId, body, input.sendOpts);
+        const result = await sendMarkdownReply(input.channel, input.chatId, body, sendOpts);
         log.info('outbound', 'sent', outboundLogFields(input, 'markdown', body, result));
       }
     }
   } else if (body.trim()) {
-    const result = await sendMarkdownReply(input.channel, input.chatId, body, input.sendOpts);
+    const result = await sendMarkdownReply(input.channel, input.chatId, body, sendOpts);
     log.info('outbound', 'sent', outboundLogFields(input, 'text', body, result));
   }
 }
@@ -1274,7 +1550,7 @@ async function sendFinalReply(input: {
 async function sendCollaborationDeliveryFailure(
   channel: LarkChannel,
   chatId: string,
-  sendOpts: { replyTo: string; replyInThread?: boolean },
+  sendOpts: SendOptions,
   targetAgentId: string,
   err: unknown,
 ): Promise<void> {
@@ -1295,7 +1571,7 @@ async function sendMarkdownReply(
   channel: LarkChannel,
   chatId: string,
   body: string,
-  sendOpts: { replyTo: string; replyInThread?: boolean },
+  sendOpts: SendOptions & { replyTo: string },
 ): Promise<{ messageId: string; chunkIds?: string[] }> {
   const chunks = sendOpts.replyInThread ? splitMarkdownForTopic(body) : [body];
   const ids: string[] = [];
@@ -1373,7 +1649,7 @@ function outboundLogFields(
  * on every state transition. Used by both card and markdown reply modes —
  * the only difference between the two is what `flush` does with the state.
  */
-async function processAgentStream(
+export async function processAgentStream(
   handle: RunHandle,
   events: AsyncIterable<AgentEvent>,
   scope: string,
@@ -1382,7 +1658,15 @@ async function processAgentStream(
   flush: (state: RunState) => Promise<void>,
 ): Promise<RunState> {
   const runStart = Date.now();
+  const progressIntervalMs = 5 * 60_000;
+  let lastAgentActivityAt = runStart;
   let state: RunState = initialState;
+  let flushQueue = Promise.resolve();
+  const enqueueFlush = (snapshot: RunState): Promise<void> => {
+    const next = flushQueue.then(() => flush(snapshot));
+    flushQueue = next.catch(() => {});
+    return next;
+  };
 
   // Idle watchdog: claude going silent for `idleTimeoutMs` is treated as
   // "presumed hung", we stop() and surface a timeout marker on the card.
@@ -1400,6 +1684,7 @@ async function processAgentStream(
   //  - any non-tool event arrives while the set is empty.
   let idleFired = false;
   let timer: NodeJS.Timeout | undefined;
+  let progressTimer: NodeJS.Timeout | undefined;
   const inFlightTools = new Set<string>();
   const armOrPauseIdle = (): void => {
     if (!idleTimeoutMs) return;
@@ -1417,9 +1702,32 @@ async function processAgentStream(
   };
   armOrPauseIdle();
 
+  progressTimer = setInterval(() => {
+    if (state.terminal !== 'running') return;
+    const now = Date.now();
+    const status =
+      inFlightTools.size > 0
+        ? 'tool_running'
+        : now - lastAgentActivityAt <= progressIntervalMs
+          ? 'active'
+          : 'waiting';
+    state = markRunProgress(
+      state,
+      Math.max(1, Math.floor((now - runStart) / 60_000)),
+      status,
+    );
+    log.info('agent', 'progress', {
+      scope,
+      elapsedMinutes: state.progress?.elapsedMinutes,
+      status,
+    });
+    void enqueueFlush(state).catch((err) => log.fail('progress', err));
+  }, progressIntervalMs);
+
   try {
     for await (const evt of events) {
       if (handle.interrupted) break;
+      lastAgentActivityAt = Date.now();
 
       // Track tool flight before re-arming the idle timer so the arm step
       // sees the correct set size. tool_use opens a window; tool_result
@@ -1454,6 +1762,7 @@ async function processAgentStream(
         }
         continue;
       }
+      if (evt.type === 'activity') continue;
 
       const prevTerminal = state.terminal;
       const prevFooter = state.footer;
@@ -1461,7 +1770,7 @@ async function processAgentStream(
       if (state.footer !== prevFooter || state.terminal !== prevTerminal) {
         log.info('card', 'transition', { footer: state.footer, terminal: state.terminal });
       }
-      await flush(state);
+      await enqueueFlush(state);
       // Stop iterating as soon as we have a terminal state. Some claude
       // versions don't close stdout immediately after the result event, which
       // would leave the for-await waiting forever otherwise.
@@ -1469,6 +1778,7 @@ async function processAgentStream(
     }
   } finally {
     if (timer) clearTimeout(timer);
+    if (progressTimer) clearInterval(progressTimer);
   }
 
   // If state already reached a terminal event (done/error/etc.) before the
@@ -1484,9 +1794,11 @@ async function processAgentStream(
       state = finalizeIfRunning(state);
     }
   }
+  await handle.inputBarrier;
+  if (handle.inputUpdateFailed) state = { ...initialState, blocks: [], reasoning: { content: '', active: false }, terminal: 'error', errorMsg: 'Task update acknowledgement unavailable; old result fenced.' };
   log.info('card', 'final', { scope, terminal: state.terminal, interrupted: handle.interrupted });
   reportMetric('run_e2e_ms', Date.now() - runStart, { terminal: state.terminal });
-  await flush(state);
+  await enqueueFlush(state);
   if (handle.interrupted) {
     await handle.run.stop();
   }
@@ -1632,6 +1944,7 @@ function buildPrompt(
 
   const senderType = senderTypeOf(first);
   const mentions = mergeMentions(batch);
+  const localScope = first.threadId ? `${first.chatId}:${first.threadId}` : first.chatId;
 
   const prompt = buildAgentPrompt({
     context: {
@@ -1646,7 +1959,10 @@ function buildPrompt(
       messageIds: batch.map((m) => m.messageId),
       source: 'im',
     },
-    instructions: BRIDGE_AGENT_INSTRUCTIONS,
+    instructions: [
+      ...BRIDGE_AGENT_INSTRUCTIONS,
+      `本机已记录实际收到的本群/话题内容和本机附件路径。需要旧上下文时按需查询：lark-channel-bridge local-context search --scope "${localScope}" --query "关键词"；不要假定过去完整对话会自动塞入本轮上下文。`,
+    ],
     userInput: userPart,
     quotedMessages: quotes.map(toPromptQuote),
     interactiveCards: batch.map(toPromptInteractiveCard).filter(isDefined),

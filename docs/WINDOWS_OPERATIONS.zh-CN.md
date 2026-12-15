@@ -32,6 +32,21 @@ Pilot 既支持一台 Windows 电脑运行 Hub 和全部 Bot，也支持多台�
 
 项目不会安装、重装或升级用户的 Agent，也不会把飞书 App Secret 写入部署清单。飞书凭据继续留在各 bridge 的 profile 目录中。
 
+监督进程逐个检查组件，每个启动/状态检查步骤限时 45 秒。某个 Bot 失败或卡住后仍继续
+检查其他 Bot；超时清理保护 PID 表中已登记的 Hub/Bot 启动器及其后代。PID 表只证明
+进程存活，模型是否能完成任务还需查看 bridge 运行结果；Antigravity 客户端还需核对 Sidecar 活动。
+
+使用 App 管理的 Codex 安装时，Pilot 在启动时刷新当前 Worker 对应的 profile 和清单；
+适配器在每次执行前再次解析完整安装，跳过未完成的更新目录。App 安装树以外的自定义
+可执行文件保持固定；`LARK_CHANNEL_CODEX_BIN_DISABLE_RESOLVE=1` 可关闭自动发现。
+手工预览使用 `Resolve-CodexBinary.ps1 -AgentId <id> -ProfileName <profile> -DryRun`。
+不会改写全局 Codex 登录或配置。
+
+所有获准群聊（含普通群）都使用 Hub/Worker 协作。要记录无 @ 前文，每个接收应用以及已启用的
+Coordinator 都需 `im:message.group_msg` 或平台支持的 `:readonly` 对应权限，即使回复仍要求 @。
+只有 `im:message.group_at_msg:readonly` 不够。启动时确认缺权会记录
+`context.group-observation-incomplete`；进程在线不代表历史覆盖完整。补授权不会自动补录以前未投递的消息。
+
 ## 从 GitHub 部署
 
 ```powershell
@@ -51,6 +66,28 @@ notepad .\.runtime\pilot.local.json
 ```
 
 预检不连接飞书，不停止现有 bridge，也不安装 Hermes。
+
+### 可选的静默 Coordinator
+
+默认 distributed 路由已会从任一收到回调的 Bot 的结构化 mentions 创建完整 fan-out。
+如已有静默 Coordinator 应用，可选启用单一有序写入者：
+
+```json
+{
+  "hub": {
+    "coordinator": {
+      "enabled": true,
+      "tenant": "feishu",
+      "appId": "cli_your_coordinator_app",
+      "appSecretEnv": "LARK_COLLAB_COORDINATOR_SECRET"
+    }
+  }
+}
+```
+
+只在启动 Pilot 的进程环境中设置该 App Secret，然后重启 Hub 与全部 Bot。Coordinator
+应用必须加入协作群并订阅群消息事件。启用后，包含 Hermes 在内的每个执行 Bot 都只等待
+Coordinator 创建的 dispatch。
 
 远程 Worker 使用独立且不受 Git 跟踪的 worker 清单、唯一的 `nodeId`、每个 Agent
 各自的 token；如果 Node 不在 `PATH`，清单中写绝对 Node 路径。先在本机预检、手动
@@ -88,7 +125,7 @@ notepad .\.runtime\pilot.local.json
 - `enabled: false` 可保留尚未准备好的 Agent，不会加入 Hub 或被启动。
 - `runOnThisNode: false` 表示 Agent 会登记到中央 Hub，但不在这台机器启动，适合预先
   登记另一台电脑上的 Bot；省略时保持原有行为，在本机启动。
-- `hub.maxCausalDepth` 限制单条显式工作（`ask` / `handoff`）因果链的深度，不限制一个话题的累计工作轮数。`hub.maxConversationTurns` 则限制同一段对话中 Agent 自主互回的轮数。新清单必须设置二者，Pilot 清单版本为 2。
+- `hub.maxCausalDepth` 限制嵌套工作委派（`ask` / `handoff`），咨询回报关闭对应层级。`hub.maxConversationTurns` 独立限制自主因果消息数（包含咨询往返），不是话题年龄。人工指令建立新根；旧账本父子关系保留。新清单必须设置二者，Pilot 清单版本为 2。
 
 路径支持 `%USERPROFILE%`、`%PATH%`、`${REPO_ROOT}`、`${STATE_DIR}`、`${LOCALAPPDATA}`。JSON 中 Windows 反斜杠需要写成 `\\`。
 
@@ -215,7 +252,7 @@ Hub health、bridge 是否连接、Agent CLI 是否可执行、代理端口和�
 
 正式常驻使用 Windows 登录启动任务。它属于当前用户，不要求把 GitHub、Agent 或飞书
 认证改成机器级凭据；登录后会运行长期监督进程，独立于启动它的 PowerShell、Codex 或
-ChatGPT 窗口，并每 15 秒检查一次 Hub 和本机 Bot，发现进程退出就重新拉起：
+ChatGPT 窗口，并每 5 分钟检查一次 Hub 和本机 Bot，发现进程退出就重新拉起：
 
 ```powershell
 .\scripts\collab-pilot\Install-CollabPilotStartup.ps1 -StartNow
@@ -290,7 +327,10 @@ ChatGPT 窗口，并每 15 秒检查一次 Hub 和本机 Bot，发现进程退�
 .runtime\pids.json              后台启动器 PID
 ```
 
-监督进程的修复记录写入 `.runtime\logs\supervisor.log`；Windows 任务本身不包含 token、
+监督进程的修复记录写入 `.runtime\logs\supervisor.log`。修复命令在独立 PowerShell
+进程中执行，避免子脚本退出影响监督进程；监督进程致命错误会记录调用栈并返回失败码，
+供 Windows 任务重试。已独立运行的 Hermes 网关在检查时保留，不会每轮重启。
+Windows 任务本身不包含 token、
 App Secret 或本机清单内容，只保存监督脚本与 Git 忽略配置文件的绝对路径。
 
 单机清单可以让 Hub 只监听 `127.0.0.1`；需要额外 worker 时使用 VPN 私网地址和
@@ -317,3 +357,7 @@ Git 交付件可用 `collab-artifact.cmd register-git` 登记 commit locator；�
 ```
 
 该命令只使用清单中明确配置的恢复命令。没有配置 `original.start` 的 Agent 会保持停止，需由使用者按自己的原方式启动。
+
+每个 Worker 的记忆、迁移和重启步骤见[Worker 记忆](./WORKER_MEMORY.zh-CN.md)。Restart-CollabAgent.ps1 也会让独立 Hermes gateway 重新加载 Hook。
+
+使用已登录的 Antigravity 客户端时，见[客户端 Worker 运维](./ANTIGRAVITY_DESKTOP.zh-CN.md)。Sidecar 由客户端管理，Pilot 只管理飞书 bridge，不启动或终止客户端。

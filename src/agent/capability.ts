@@ -3,8 +3,8 @@ import type { ProfileConfig } from '../config/profile-schema';
 import type { MessageReplyMode } from '../config/schema';
 import { BRIDGE_SYSTEM_PROMPT } from './bridge-system-prompt';
 
-export type AgentCapabilityId = 'claude' | 'codex' | 'antigravity' | 'deepseek-harness';
-export type AgentSessionKind = 'claude-session' | 'codex-thread' | 'stateless';
+export type AgentCapabilityId = ProfileConfig['agentKind'];
+export type AgentSessionKind = 'claude-session' | 'codex-thread' | 'minimax-session' | 'stateless';
 export type PromptInjectionMode = 'append-system-prompt' | 'stdin-prefix';
 export type OutputDeliveryMode = 'incremental' | 'final';
 
@@ -87,6 +87,21 @@ export function deepSeekHarnessCapability(profile: Pick<ProfileConfig, 'permissi
     agentId: 'deepseek-harness',
     outputDelivery: 'final',
   };
+}
+
+export function capabilityForProfile(profile: ProfileConfig): AgentCapability {
+  switch (profile.agentKind) {
+    case 'claude': return claudeCapability(profile);
+    case 'codex': return codexCapability(profile);
+    case 'antigravity': return antigravityCapability(profile);
+    case 'deepseek-harness': return deepSeekHarnessCapability(profile);
+    case 'minimax-code': return {
+      ...antigravityCapability(profile),
+      agentId: 'minimax-code',
+      sessionKind: 'minimax-session',
+      outputDelivery: 'incremental',
+    };
+  }
 }
 
 export function effectiveReplyMode(

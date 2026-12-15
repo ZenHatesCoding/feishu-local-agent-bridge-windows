@@ -25,6 +25,28 @@ the Bots already running on the main PC.
 The project does not install, reinstall or upgrade agents and does not store
 Feishu App Secrets in the pilot manifest.
 
+Each supervisor repair checks components independently with a 45-second limit
+per startup/status step. A failed or hung Bot does not skip the remaining Bots.
+Timeout cleanup preserves the registered Hub/Bot launcher trees. The PID table
+indicates process liveness, not whether a native model can complete a task;
+check bridge run results and, for desktop Antigravity, Sidecar activity too.
+
+For App-managed Codex installations, Pilot refreshes the specific worker's
+profile/manifest at launch, and the adapter resolves a complete installation
+again before each run. Incomplete update folders are skipped. Explicit binaries
+outside the App installation remain pinned; set
+`LARK_CHANNEL_CODEX_BIN_DISABLE_RESOLVE=1` to disable discovery. For a manual
+preview use `Resolve-CodexBinary.ps1 -AgentId <id> -ProfileName <profile> -DryRun`.
+No global Codex login/config is rewritten.
+
+All admitted groups use Hub/Worker coordination, including ordinary groups.
+For passive history, every receiving app (and an enabled Coordinator) needs
+`im:message.group_msg` or its supported `:readonly` equivalent, even when replies
+require mentions. `im:message.group_at_msg:readonly` alone is insufficient.
+Startup logs `context.group-observation-incomplete` for a confirmed missing
+grant; process liveness does not mean history coverage is complete. Granting a
+scope does not automatically backfill previously undelivered messages.
+
 ## Clone And Build
 
 ```powershell
@@ -46,6 +68,30 @@ notepad .\.runtime\pilot.local.json
 
 Validation does not connect Feishu, stop bridges or install Hermes.
 
+### Optional silent Coordinator
+
+The default distributed route already creates the complete fan-out set from the
+structured mentions present in any receiving Bot callback. Installations with
+an existing silent Coordinator app can optionally enable one ordered writer:
+
+```json
+{
+  "hub": {
+    "coordinator": {
+      "enabled": true,
+      "tenant": "feishu",
+      "appId": "cli_your_coordinator_app",
+      "appSecretEnv": "LARK_COLLAB_COORDINATOR_SECRET"
+    }
+  }
+}
+```
+
+Set the named App Secret only in the environment that starts the Pilot, then
+restart the Hub and all Bots. The Coordinator app must be in the collaboration
+group and receive group-message events. In this mode every execution Bot,
+including Hermes, waits for its coordinator-created dispatch.
+
 For a remote worker, use a separate Git-ignored worker manifest, a unique
 `nodeId`, one token per agent, and an absolute Node executable path when Node
 is not on `PATH`. Validate the manifest locally, start one agent manually, and
@@ -60,9 +106,11 @@ commands switch between collaboration and an existing independent bridge.
 `ignoreExitCode` is useful only for an idempotent stop command. Only Hermes
 uses `hermesHook`.
 
-`hub.maxCausalDepth` limits one explicit work (`ask` / `handoff`) causal chain,
-not the lifetime number of turns in a topic. `hub.maxConversationTurns` bounds
-autonomous Agent-to-Agent reply turns in one conversation. New manifests must
+`hub.maxCausalDepth` limits nested work delegation (`ask` / `handoff`); returning
+a consultation closes that level. `hub.maxConversationTurns` independently bounds
+autonomous causal messages (including consultation round trips), not topic age.
+Human instructions start fresh roots. Existing ledger ancestry is retained.
+New manifests must
 set both values; the Pilot manifest schema is version 2.
 
 Paths support `%USERPROFILE%`, `%PATH%`, `${REPO_ROOT}`, `${STATE_DIR}` and
@@ -185,7 +233,7 @@ expired authentication.
 
 For durable operation, install the current-user Windows logon task. It runs a
 long-lived supervisor independently of the PowerShell, Codex, or ChatGPT window
-that installed it. Every 15 seconds the supervisor checks the Hub and local Bot
+that installed it. Every 5 minutes the supervisor checks the Hub and local Bot
 launcher processes and starts any exited component again:
 
 ```powershell
@@ -254,7 +302,11 @@ manually deleting lock files.
 ```
 
 Supervisor repair events are written to `.runtime\logs\supervisor.log`. The
-Windows task stores only absolute paths to the supervisor and Git-ignored local
+repair command runs in a separate PowerShell process so its exits cannot stop
+the supervisor. Fatal supervisor errors include a stack trace and return a
+failure code for Task Scheduler retries. An already-running detached Hermes
+gateway is preserved during each check rather than stopped and restarted.
+The Windows task stores only absolute paths to the supervisor and Git-ignored local
 manifest; it does not embed tokens, App Secrets, or manifest contents.
 
 A single-PC manifest can bind only to `127.0.0.1`. For workers, bind on the VPN
@@ -276,3 +328,7 @@ workspace: an exact “lark-channel not bound” result triggers one `bot-only`
 rebind and one delivery retry. It never falls back to another profile or user
 identity. A repeated failure is reported with the exact command error and local
 file path for diagnosis.
+
+For per-Worker memory, migration and restart procedures, see [Worker memory](./WORKER_MEMORY.md). Restart-CollabAgent.ps1 also reloads a detached Hermes gateway.
+
+For an existing signed-in Antigravity App, see [desktop Worker operations](./ANTIGRAVITY_DESKTOP.md). Its Sidecar is managed by the App; Pilot manages the Feishu bridge and does not launch or kill the App.

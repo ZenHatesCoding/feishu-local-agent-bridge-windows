@@ -19,6 +19,12 @@
 
 ## 为什么四个机器人在一个群里还不够
 
+所有获准群聊都走同一协议。有话题时保留已有 tenant/chat/thread 地址，普通群使用
+tenant/chat/`_chat`。`_chat` 只是内部协议边界，不能当成飞书 thread ID 发给接口；
+普通群的本地账本和记忆 scope 仍是 chat ID。获准观察先进入本地账本和 Hub，再判断回复门槛；
+无 @ 不启动模型。后来 @ 时使用与话题相同的有界 Worker 记忆，其他群和话题仍然隔离。
+Hub 的提示信封保持简短，不重新引入无限增长的历史注入。
+
 四套独立桥接各自只知道自己收到的消息和自己的模型会话。直接拉群会出现三个
 根本问题：
 
@@ -138,18 +144,36 @@ tenantKey + chatId + threadId -> taskId
 - 机器人互相引用、回复或误 `@` 不会无限循环；
 - 用户直接选择 Agent 的操作仍然自然，只需要正常 `@`。
 
-一条人类消息同时 `@` 多个 bot 时，飞书会通过每个 bot 应用各自独立的事件连接
-投递同一个 message ID。Hub 按 message ID 合并这些经过认证的观察：每个 bridge
-只能声明“自己确实被 `@`”，Hub 用追加式 routing expansion 为每个新目标创建独立
-dispatch；一旦目标数超过一个，就清除单负责人状态并按 fanout 处理。因此事件到达
-顺序不会再导致只有第一个 bot 响应，Hermes 即使晚于 Node bridge 到达也不例外。
+一条人类消息同时 `@` 多个 bot 时，每个收到事件的 bridge 都保留该飞书事件中的完整
+结构化 `@` 列表。第一个通过认证且自身确实在目标列表中的 bridge 一次提交全部目标，Hub
+原子创建所有 dispatch；后到回调只会幂等重放。因此回调到达顺序不会再导致只有第一个
+bot 响应。
 
-Agent 需要委派时，只在最终回答中输出一个 `collaboration_reply` 或
+Agent 需要委派时，只在最终回答中输出一个 `collaboration_reply`、`collaboration_ask` 或
 `collaboration_handoff` 标记。Bridge 而不是模型负责消费标记、写入带父 dispatch 的
-动作、解析目标当前身份，并在同一话题发送唯一的真实 mention。提示词只提供 Hub 已在
+动作、解析目标当前身份，并在同一话题为该动作发送一次真实 mention。同一最终回答可包含
+多个完整标记，Bridge 按顺序逐个派发，并从可见正文中移除全部标记。并行子任务使用
+多条 `ask`，不改变负责人；`handoff` 仍然转移责任。每个目标保持独立授权及失败提示。
+提示词只提供 Hub 已在
 当前飞书群观察到的 roster；其中没有 `open_id`、shell 命令或全局 bot 名单。roster 未
 出现某个名字只表示未知，不能据此判断该 bot 不在群里。面向群聊的协作文本会移除裸
 飞书 ID；投递失败会在话题中明确报告，不再只写日志。
+
+`ask` 还有一条由 bridge 统一执行的收尾规则，适用于**所有** Bot adapter：被咨询的
+Bot 只返回自己的结论和 Artifact。Hub 原子记录该 `return` 后，会解析**当前**负责人并
+创建 return dispatch；产生结果的 bridge 再把同一条最终结果带着一次真实飞书 `@` 发给
+该负责人。被咨询的模型不应自行输出第二个 `reply` / `handoff` / `ask` 标记来叫醒负责人；
+若仍输出，bridge 会在这次咨询中忽略它。这样 Codex、Claude、Antigravity、DeepSeek
+Harness 和 Hermes 不会因为提示词或模型习惯不同而重复回唤负责人。
+
+每台电脑维护一份追加式本地话题账本，只记录本机 bridge 实际收到的消息、已下载附件和
+Bot 结果，供本机 Bot 按需查询。它不会复制到另一台电脑，也不会把本机路径当成可跨机
+位置。Hub 提示词只带当前 dispatch 和本地查询命令，不再自动塞入不断增长的历史。
+
+协作标记只有开始和结束标签都存在时才可执行。若最终回答中出现未闭合标记，Hub 会
+记录一次由 Hub 授权的 `repair` 动作，并向产生该标记的 bridge 返回固定的纠错指令；
+bridge 让同一个 Bot 只重做完整标记。畸形文本绝不会创建 dispatch 或真实 `@`；Hub 对
+同一活动运行最多允许一次重做，仍不合格则把该运行记录为失败。
 
 身份注册表只描述“哪个已连接 bridge 当前代表哪个飞书 bot”，不承载凭据。凭据
 始终留在各自 profile。Pilot 把身份无关的 `lark-cli` 入口放到所有 Agent 的 `PATH`
@@ -165,8 +189,9 @@ Hub 为每个任务维护当前负责人和有期限的 lease。协作动作有�
 | `assign` | 交给用户 `@` 的 Agent | 被 `@` 的 Agent | 首次选择或人工改派 |
 | `handoff` | 转给目标 Agent | 目标 Agent | 正式接手后续工作 |
 | `ask` | 不变 | 被咨询 Agent | 局部审查或专业咨询 |
-| `return` | 不变 | 必要时返回当前负责人 | 交回结果与产物 |
+| `return` | 不变 | bridge 一次真实回唤当前负责人 | 交回结果与产物 |
 | `complete` | 任务关闭 | 无 | 当前负责人确认完成 |
+| `repair` | 不变 | 无 | Hub 授权一次无效协作标记重做 |
 
 只有当前负责人可以 `handoff`、`ask` 或 `complete`。Hub 限制单条因果委派链的
 最大深度，并用飞书 message ID 和 action key 做幂等控制。路由正确性不依赖
@@ -221,10 +246,7 @@ collaboration_context
     currentOwner
     yourDispatch: reason, objective, hop（当前因果链深度）, status
     rules
-  projection: 覆盖序号、实际纳入序号和省略数量
-  entries: 原始需求和最近的可见语义事件
-  artifactCatalog: 不含路径与 locator 的精简目录
-  selectedArtifacts: 与本轮 dispatch 明确相关的完整文件记录
+  localJournal: 本机话题 scope 与 local-context 查询命令
 
 bridge_context
   chatId, threadId, sender, mentions, messageIds...
@@ -236,42 +258,33 @@ bridge_context
 
 - `taskId` 告诉 Agent 正在处理哪个持续任务；
 - `currentOwner` 消除“现在到底谁负责”的歧义；
-- `yourDispatch` 是本轮唯一目标，不让共享历史淹没当前指令；
-- `entries` 提供经过权限过滤和有界投影的语义事实；
-- `artifactCatalog` 只用于识别文件，`selectedArtifacts` 才授权本轮取得完整文件记录；
+- `yourDispatch` 是本轮唯一目标，不让历史淹没当前指令；
+- `localJournal` 只提供当前话题的本机按需查询入口，不自动注入历史；
 - `rules` 要求先做结构化动作，再真实 `@`，并禁止泄露思维链和秘密；
 - 用户原话保持原样放在最后，模型仍能理解自然语言意图。
 
-Agent 被要求输出结论、证据、产物路径和下一步，而不是输出私有推理过程。最终
-可见答复会自动记录回任务上下文，成为后来接手者可以复用的状态。
+Agent 被要求输出结论、证据、产物路径和下一步，而不是输出私有推理过程。最终可见答复
+会同时记录为 Hub 任务事件和本机节点账本记录，供后续按需使用。
 
-Hub 的账本仍是完整、追加式的事实来源。当前已经由 Hub 为所有 Bot 生成同一套确定性
-提示投影：原始任务消息、最多最近 8 条 message/action/complete 语义事件，以及本轮
-dispatch。routing、lease、dispatch、ack 和 artifact 登记等机械事件不再作为对话重复
-喂给模型。单条语义内容超过 3000 字符时会明确标记为摘录并给出原始长度；投影同时
-声明覆盖序号、实际纳入序号和省略数量，不做不可见的静默裁剪。
-因此，同一个长期话题也不会再把全部可见账本逐轮重复加入提示词。
+Hub 账本仍是追加式控制面事实来源。每个 Worker 独立维护观察账本和长度受控的话题记忆。
+话题以 chatId:threadId 为边界，普通群以 chatId 为边界；只记录该 Worker 实际收到的消息、
+已下载附件和可见结果。记忆不会跨 Worker 同步，本机路径不是跨机器 Artifact locator。
 
-文件按需进入，而不是按话题年龄累积。提示词最多携带 20 条精简目录，只含 ID、名称、
-创建者、种类和大小，不含本机路径、locator 或哈希。只有当前目标或来源明确引用文件
-ID/名称，或者提到文件类型、创建者、版本（例如“World 那版 PPT”）时，Hub 才把匹配
-的最新版完整记录放入 `selectedArtifacts`。Agent 若还需要别的文件，使用
-`collab-artifact.cmd resolve --name` 精确取得，禁止扫描整个 artifact 目录。这个判断由
-确定性 Hub 代码完成，因此不把 Hermes 变成每轮必经的秘书模型，也不额外付一次模型
-token 和故障依赖。
-
-容量边界仍需诚实说明：JSONL 会持续追加，Hub 启动时仍会重放完整账本并保留热索引。
-Claude、Codex 或 Hermes 自己恢复的原生 session 也可能保留先前对话；紧凑 Hub 交接包
-消除了“完整账本再次注入”，但不会抹掉模型提供方管理的 session 历史。带来源序号的
-语义摘要检查点、原生 session 压缩、完成任务归档和热内存卸载仍是计划 P1。未来可以
-让 Hermes 或其他 Agent 显式产出可审计摘要，但 Hub 本身不会调用 LLM 决定路由或基础
-上下文。详见[跨电脑路线图](./DISTRIBUTED_DEPLOYMENT_ROADMAP.zh-CN.md)。
+Pilot 默认启用 SQLite 记忆。Worker 自动注入带来源的当前状态、摘要卡片和近期原文，
+进一步检索受累计预算限制。自动归纳保留来源；维护失败时阻止静默丢失历史。
+绑定命令校验实例、话题和运行边界，详见[Worker 记忆运维](./WORKER_MEMORY.zh-CN.md)。
+标准 bridge 每轮启动新的原生运行；Hermes 保留原生 session 的控制。Hub 冷存储和
+Hermes 原生 session 压缩仍是独立工作。
 
 ## 转发层级是因果链，不是话题寿命
 
-`hop` 只表示当前这条委派因果链的深度。用户每次在话题中重新指定 Agent，都会
+`hop` 表示嵌套工作委派深度，不是消息数。`ask` / `handoff` 加深一层，咨询回报关闭
+对应层级，普通回复不加深嵌套。独立的自主消息计数包含回报，`maxConversationTurns`
+约束该因果链继续发出 reply、ask、handoff；最终回报仍可送达，防止无限互相唤醒。
+深度从父子关系推导，兼容旧 hop 计数，不重写账本或重置会话。
+用户每次在话题中重新指定 Agent，都会
 创建深度为 1 的新根 dispatch；Agent 在该轮运行中 `ask` 或 `handoff` 时，子
-dispatch 才在父 dispatch 的基础上加 1。因此，一个长期话题可以经历任意多轮
+dispatch 才在父 dispatch 的基础上加 1。因此，同一个长期话题可以经历任意多轮
 正常工作，不会因为历史累计到 8 次就永久失效。
 
 仍保留因果深度上限，是为了阻止错误提示或模型行为造成 Agent 之间无限互相唤醒；
@@ -309,6 +322,12 @@ PPT、Word、Excel、PDF、图片和压缩包不能只靠最终回复里的一�
 4. 只有发送成功后才向 Hub 追加 artifact 事件。
 5. 后续 Agent 先看到有界文件目录；仅当本轮明确引用时，`selectedArtifacts` 才给出
    共享路径、locator 和完整性信息。
+
+Pilot 启动的每个 Agent 还会获得一份仅用于本地工具边界的、属于该 Agent 自己的 Hub
+能力凭据。普通 bridge 使用常规凭据环境名；如果模型运行时出于安全目的清洗了名称看起来
+像凭据的环境变量，协作命令会使用这份显式能力。它只存在于该 Agent 的本地进程树，绝不
+进入提示词、日志或账本，也不会让一个 Agent 获得另一个 Bot 的身份。因此文件交付不再
+依赖某个模型运行时是否保留环境变量。
 
 登记文件不等于每轮都把文件内容或完整路径塞进模型。若目录不足以定位，Agent 可用
 `collab-artifact.cmd resolve --list` 查看精简元数据，再以 `--name` 或 `--id` 精确取得一项。
@@ -351,16 +370,38 @@ Fool 使用同样的协议，但通过一个隔离 Hermes 源码副本和可移�
 注入、未经授权唤醒取消与结果记录。Hermes 原源码、venv、配置、会话、记忆和
 技能不被重装或覆盖。
 
-## 当前试验版与最终形态
+## 本地存储故障与执行边界
 
-当前本机 pilot 使用 `distributed` 事件源：被飞书唤醒的执行 bridge 同时负责把
-本次消息送进 Hub。这已经能完成“用户先 `@World`，再 `@Chariot` 接手”的顺序
-协作，但未 `@` 的补充消息是否能被统一收录，仍受飞书给各机器人分发事件的方式
-影响。
+Agent 传输与共享持久化的故障边界不同：
 
-更完整的形态是增加一个**静默 coordinator 飞书应用**。它不运行模型、不回复，
-只把话题事件按统一顺序写入 Hub。四个执行 Agent 只消费给自己的 dispatch。这样
-可以彻底消除多 bridge 重复观测和普通消息遗漏的问题，同时不改变用户界面。
+| 路径 | 设计与失败后果 |
+| --- | --- |
+| Codex app-server、DeepSeek Harness、Claude Code | 原生执行通过进程管道通信，不续写 App IPC 文件租约。DSH／Claude 仍创建启动文件，所有桥接仍依赖共享持久化。 |
+| Antigravity App | 请求、结果和租约跨 Sidecar／Hook 文件边界；持续存储故障会令执行归属不确定，必须停止运行。 |
+| Hermes Hook | Hub 协调走 HTTP，使用自身网关生命周期，不使用 App 文件租约；这不保证 Hermes 内部存储没有问题。 |
+| 会话状态、工作区状态、会话目录 | 串行原子写入并有界重试替换；后台持久化失败会报告，但不取消原生执行。内存状态保留，重启恢复可能落后。 |
+| 进程注册表 | 包括同步退出写入在内，统一原子替换及有界重试；短暂读取失败会重试，无法读取或格式损坏报错，绝不视为空进程列表。归属／锁状态未知仍报错，不能为了掩盖错误启动重复进程。 |
+| 附件缓存、Artifact 快照（含 Hermes Hook 快照） | 使用各写入者独有的临时文件，重试发布已经下载／复制的内容，不重放 Agent 任务；持续失败就报告该文件交付失败，不虚报成功。 |
+
+共享在线文件发布对 `EPERM`、`EACCES`、`EBUSY` 最多重试一秒，永久错误直接返回。
+各写入者使用独立临时文件，失败清理；成功替换前保留完整旧目标。异步公共封装使用
+原生 rename，避免底层库的嵌套重试暗中突破预算。离线 profile 目录迁移／归档保留
+显式迁移及回滚合同，不属于活动任务续租。这些保护不重试任意磁盘写入、不绕过持续
+权限错误、不保证崩溃持久性，也不保证 Hub ledger／SQLite／模型服务永不失败。
+
+## 更新执行中的任务
+
+在同一会话和 Agent 实例内，经授权的纯文本修正可以进入原生运行，而不是另起排队
+任务。Hub 仍负责准入和任务身份；桥接层串行处理原生回执，以最新接受的 dispatch
+收尾。这不在 Agent 之间共享私有会话。各接入方式的支持状态、排队例外、送达不确定
+处理及取消边界统一见 [Agent 桥接](./AGENT_BRIDGES.zh-CN.md#执行中的任务文本更新)。
+
+## 完整 mention 的规范路由
+
+默认 distributed 事件源会保留任一收到回调的 bridge 所见完整结构化 `@` 列表，因此
+`@World @Justice` 无需第五个飞书应用也会原子创建两个 fan-out dispatch。静默
+Coordinator 仍是已有此类应用的部署可选项：它提供单一有序事件源，但不运行模型、不回复，
+凭据始终保留在 Git 忽略的本机配置中。
 
 无论实现如何演进，以下原则不变：飞书是操作界面，Hub 是唯一任务真相，Agent
 保留各自能力，上下文按任务和权限投影，真实通知与正式授权必须对应。
@@ -370,3 +411,7 @@ Pilot 默认继续以 `all` 角色在同一台 Windows 电脑运行 Hub 和全�
 使用 provider locator 表达跨节点位置，Coordinator 等待窗口覆盖普通跨网乱序。
 接收端自动下载、原子 claim 和生产安全加固的状态见
 [跨电脑路线图](./DISTRIBUTED_DEPLOYMENT_ROADMAP.zh-CN.md)。
+
+Worker 现独立维护有界话题状态、带来源的摘要和完整本地记录。
+启用、预算、整理、来源回查与迁移见 [Worker 话题记忆](./WORKER_MEMORY.zh-CN.md)，
+部署验收合同见[详细设计](./plans/WORKER_TOPIC_MEMORY.zh-CN.md)。

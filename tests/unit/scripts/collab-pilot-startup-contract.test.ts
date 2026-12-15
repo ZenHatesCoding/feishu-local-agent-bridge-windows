@@ -12,6 +12,12 @@ describe('Collaboration Pilot Windows startup contract', () => {
     expect(source).toContain('while ($true)');
     expect(source).toContain("'Start-CollabPilot.ps1'");
     expect(source).toContain('Start-Sleep -Seconds $PollSeconds');
+    expect(source).toContain('[int]$PollSeconds = 300');
+    expect(source).toContain("Invoke-CollabRepairStep -Name 'pilot'");
+    expect(readPilotScript('Repair.Common.ps1')).toContain('registered components preserved');
+    expect(readPilotScript('Start-CollabPilot.ps1')).toContain('other components were still checked');
+    expect(source).toContain('supervisor fatal:');
+    expect(source).toContain('exit 1');
   });
 
   it('loads the HTTP client assembly in a clean Windows PowerShell process', () => {
@@ -56,5 +62,40 @@ describe('Collaboration Pilot Windows startup contract', () => {
     expect(common).toContain('function Find-CollabRealLarkCliJs');
     expect(common).toContain("'LARK_COLLAB_REAL_LARK_CLI_JS'");
     expect(run).toContain('Export-CollabRealLarkCliJs -Pilot $pilot');
+  });
+
+  it('keeps Hermes hooks installed when its gateway detaches from the launcher', () => {
+    const common = readPilotScript('Pilot.Common.ps1');
+    const start = readPilotScript('Start-CollabAgent.ps1');
+    const status = readPilotScript('Status-CollabPilot.ps1');
+
+    expect(common).toContain('function Test-CollabHermesGateway');
+    expect(common).toContain("'gateway_state.json'");
+    expect(common).toContain('$gatewayProcess.CommandLine');
+    expect(start).toContain('started as a detached Hermes gateway');
+    expect(start.indexOf('already running as a detached Hermes gateway')).toBeLessThan(
+      start.indexOf('Stop-OriginalAgent $agentConfig'),
+    );
+    expect(status).toContain('hermes-gateway (detached)');
+  });
+
+  it('uses the silent coordinator as the only human-message writer when configured', () => {
+    const common = readPilotScript('Pilot.Common.ps1');
+    const runAgent = readPilotScript('run-agent.ps1');
+    const runHub = readPilotScript('run-hub.ps1');
+
+    expect(common).toContain("$config['coordinator']");
+    expect(runAgent).toContain("LARK_COLLAB_EVENT_SOURCE = if ($pilot.hub.coordinator");
+    expect(runHub).toContain('Enabled hub.coordinator requires process environment variable');
+  });
+
+  it('projects every agent-scoped Hub credential into the explicit tool boundary', () => {
+    const run = readPilotScript('run-agent.ps1');
+    const launchEnvironment = run.indexOf('Set-CollabEnvironment $agentConfig.launch.environment');
+    const toolCredential = run.indexOf('$env:LARK_COLLAB_TOOL_HUB_CREDENTIAL = $env:LARK_COLLAB_HUB_TOKEN');
+    const launch = run.indexOf('& $filePath @arguments');
+
+    expect(toolCredential).toBeGreaterThan(launchEnvironment);
+    expect(toolCredential).toBeLessThan(launch);
   });
 });

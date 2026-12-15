@@ -1,9 +1,30 @@
 # Windows 飞书本地 Agent 桥接
 
-把 Claude Code、Codex、Google Antigravity、DeepSeek Harness 和 Hermes 接入
-飞书/Lark，可以各自作为独立机器人，也可以在一个话题里像团队一样协作。
+把 Claude Code、Codex、Google Antigravity、DeepSeek Harness、MiniMax Code 和 Hermes 接入
+飞书/Lark，可以各自作为独立机器人，也可以在任何获准群聊或话题里像团队一样协作。
 
 [English README](./README.md)
+
+## 0.6.0 · 2026-12-15
+
+Hub 对应标签 `v0.6.0`，独立 Worker 对应 `v0.6.0-worker`。单机只需安装 Hub 版。Worker 版连接已有 Hub。
+
+- 相比上一版部署分支，所有获准群聊都会保留旁听记录。只 @ 其他机器人时，当前机器人不会被唤醒。Worker 可按需检索原始记录。
+- 相比 0.5.0，Antigravity 新增桌面 App Sidecar 支持，并跟随 App 的 Orchestrator 设置。App 和 CLI 都只在自己执行后自动整理当前对话，积压批次等该对话下次执行时处理。
+- 新增 MiniMax Code。部分适配器支持在执行中补充修正，具体送达方式取决于适配器。本版还改进了 Windows 文件占用时的恢复，并支持处理一条回复中的多个协作标记。
+
+**升级步骤**：备份本机部署配置，更新对应分支，运行 `pnpm install --frozen-lockfile` 和 `pnpm build`，再重启相关服务。使用 App 时参照 [Sidecar 说明](./docs/ANTIGRAVITY_DESKTOP.zh-CN.md)。凭据、工作区和运行数据留在原机器。回退本发行版时，恢复 `371bb02` 对应的构建和配置。本次配套版本尚未完成真实双机飞书验收。
+
+### 历史版本归档
+
+开发与发布使用 `develop/hub`、`develop/worker`、`release/hub` 和 `release/worker` 四条主线。局域网协作在独立分支 `develop/lan` 开发，保留原实验分支 `codex/lan-collaboration`。发布前将原部署分支的准确提交保存在 `archive/<角色>/v<版本号>`，归档后不再移动。
+
+| 版本 | Hub | Worker |
+| --- | --- | --- |
+| 0.4.1 部署版 | `archive/hub/v0.4.1` | `archive/worker/v0.4.1` |
+| 0.5.0 记忆里程碑 | `archive/hub/v0.5.0` | `archive/worker/v0.5.0` |
+
+0.5.0 保存了 Hub 标签及同期 Worker 开发快照。部署分支从 0.4.1 直接升级到 0.6.0。更早的统一版见 `archive/unified/v0.4.1`。
 
 ## 唯一推荐安装方式
 
@@ -17,8 +38,8 @@ git clone --branch release/hub --single-branch https://github.com/ZenHatesCoding
 
 ## 分支职责
 
-`release/*` 是部署基线，`develop/*` 是各自对应的开发线。其余分支均以
-`archive/*` 显式归档，仅用于回退或历史参考。
+`release/*` 是部署基线，`develop/*` 是各自对应的开发线。
+`archive/*` 为历史归档，仅用于回退或历史参考。
 
 | 分支 | 职责 | 管理策略 |
 | --- | --- | --- |
@@ -26,6 +47,7 @@ git clone --branch release/hub --single-branch https://github.com/ZenHatesCoding
 | `develop/hub` | Hub 协议与会话语义开发 | 协议测试通过后合入 `release/hub` |
 | `release/worker` | 稳定的第二台电脑 Worker 部署；Worker 不启动 Hub | 真实第二机 Feishu 验收通过后使用 |
 | `develop/worker` | 第二台电脑 Worker 部署开发 | 验收通过后合入 `release/worker` |
+| `develop/lan` | 独立局域网协作开发 | 保留独立部署和数据目录 |
 | `archive/*` | 冻结里程碑与早期独立封装 | 仅回退/历史使用 |
 
 同一份 checkout 可以构建所有 bridge runtime。每个机器人仍需要独立的飞书应用/
@@ -39,8 +61,9 @@ profile 和对应 Agent 登录。Hermes 保留原安装，通过可移除的项�
 | --- | --- | --- |
 | Claude Code | 原生 `claude` 适配器 | 已安装并登录 `claude` CLI |
 | Codex | 原生 `codex` 适配器 | 已安装并登录 Codex CLI |
-| Google Antigravity | `antigravity` 适配器的 `agy` 模式 | 已在交互终端登录 `agy` |
+| Google Antigravity | `antigravity`：客户端 Sidecar 或 agy CLI | 已登录的客户端项目或交互终端 `agy` 登录 |
 | DeepSeek Harness | 独立 `deepseek-harness` 适配器 | Node.js 22+，Harness CLI 已构建 |
+| MiniMax Code | `minimax-code`（ACP） | 已登录的 MCode CLI，见 [Magician 接入](./docs/AGENT_BRIDGES.zh-CN.md#minimax-codemagician) |
 | Hermes | 隔离协作 Hook | 使用既有 Hermes，绝不重装 |
 
 ## 独立使用或协作使用
@@ -68,6 +91,7 @@ Agent 获得经过授权的结论和持久共享文件，不会获得前一个 A
 | 每个 Agent 的 bridge 怎么配置？ | [Agent 桥接](./docs/AGENT_BRIDGES.zh-CN.md) | [Agent bridges](./docs/AGENT_BRIDGES.md) |
 | 项目必须守住什么用户体验？ | [产品目标](./docs/PRODUCT_VISION.zh-CN.md) | [Product vision](./docs/PRODUCT_VISION.md) |
 | 上下文、路由、文件怎么工作？ | [设计原理](./docs/DESIGN.zh-CN.md) | [Design](./docs/DESIGN.md) |
+| 每个 Worker 如何保持有界话题记忆？ | [Worker 话题记忆](./docs/WORKER_MEMORY.zh-CN.md) | [Worker memory](./docs/WORKER_MEMORY.md) |
 | 协作群如何部署和运维？ | [Windows 运维](./docs/WINDOWS_OPERATIONS.zh-CN.md) | [Windows operations](./docs/WINDOWS_OPERATIONS.md) |
 | 不同电脑怎么安全联网，Tailscale 是什么？ | [多电脑联网](./docs/NETWORKING.zh-CN.md) | [Networking](./docs/NETWORKING.md) |
 | 两个 Bot 能否运行在不同电脑？ | [跨电脑路线图](./docs/DISTRIBUTED_DEPLOYMENT_ROADMAP.zh-CN.md) | [Distributed roadmap](./docs/DISTRIBUTED_DEPLOYMENT_ROADMAP.md) |

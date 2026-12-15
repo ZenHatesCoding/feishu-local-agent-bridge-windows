@@ -24,6 +24,12 @@ if (Test-CollabPid $table[$Agent]) {
   return
 }
 
+if ($agentConfig.hermesHook -and $agentConfig.hermesHook.enabled -and (Test-CollabHermesGateway $agentConfig)) {
+  Install-CollabAgentHook $agentConfig
+  Write-Output "$Agent is already running as a detached Hermes gateway."
+  return
+}
+
 Stop-OriginalAgent $agentConfig
 Install-CollabAgentHook $agentConfig
 
@@ -34,13 +40,26 @@ try {
     -ScriptArguments @('-Agent', $Agent)
   Start-Sleep -Seconds 4
   if (!(Test-CollabPid $pidValue)) {
-    throw "$Agent launcher exited. See $script:CollabLogDir\$Agent.err.log"
+    if ($agentConfig.hermesHook -and $agentConfig.hermesHook.enabled -and (Test-CollabHermesGateway $agentConfig)) {
+      # Hermes hands the gateway to its own service process.  Its short-lived
+      # launcher is therefore not a failure and must not trigger hook removal.
+      $table = Read-CollabPidTable
+      if ($table.Contains($Agent)) { $table.Remove($Agent) }
+      Write-CollabPidTable $table
+      Write-Output "$Agent started as a detached Hermes gateway."
+    } else {
+      throw "$Agent launcher exited. See $script:CollabLogDir\$Agent.err.log"
+    }
   }
   Write-Output "$Agent started in background (PID $pidValue)."
 } catch {
   Stop-CollabComponent $Agent
   Remove-CollabAgentHook $agentConfig
-  Start-OriginalAgent $agentConfig
+  if ($agentConfig.launch.environment.LARK_CHANNEL_ANTIGRAVITY_TRANSPORT -eq 'desktop') {
+    Write-Warning 'Desktop transport failed to start. CLI fallback is disabled; keep the Antigravity App and its Sidecar running.'
+  } else {
+    Start-OriginalAgent $agentConfig
+  }
   throw
 }
 

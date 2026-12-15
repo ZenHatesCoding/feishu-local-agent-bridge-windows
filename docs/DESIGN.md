@@ -15,6 +15,15 @@ annotation, not a side effect of every message.
 
 ## The Soul: Share Conversation State, Not Model Mind-State
 
+All admitted groups use this protocol. Topic addresses retain their existing
+tenant/chat/thread identity. An ordinary group uses tenant/chat/`_chat`; this
+reserved boundary is internal protocol data, never a Feishu thread ID. Local
+memory and ledger scope for an ordinary group remains just its chat ID.
+Admitted observations reach the local ledger and Hub before reply gating;
+no mention means no model execution. A later mention receives the same bounded
+worker memory used in topics. Other groups/topics remain isolated. The Hub
+envelope stays small; this does not reintroduce unbounded history injection.
+
 Putting four independent bots in a group is not collaboration. Each bridge has
 its own events and model session, so the next agent cannot reliably know what
 the previous one completed. Broadcasting every message causes races and loops;
@@ -83,33 +92,64 @@ structured `handoff`, `ask` or `return`, then visibly mention the target in the
 same topic. A text-only mention without pending authorization is ignored. Each
 dispatch is consumed once, is tied to the active dispatch that caused it, and
 has an idempotency key. The loop guard applies to the depth of that causal
-chain—not to the lifetime number of delegations in a topic. Every new human
+chain—not to the lifetime number of delegations in a topic. Consultation returns
+close their delegation frame; they do not increase nesting. Autonomous round trips
+are separately bounded by `maxConversationTurns` for reply, ask and handoff chains.
+Every new human
 assignment starts a new root at depth 1, so a long-lived topic never becomes
 unusable merely because it has accumulated legitimate work. The causal-depth
 ceiling only stops unbounded Agent-to-Agent recursion.
 
-When one human message mentions several bots, Feishu delivers that same message
-through each bot application's independent event connection. The Hub merges
-those authenticated observations by Feishu message ID. Each bridge may assert
-only its own real mention; the append-only routing expansion creates one
-dispatch per newly observed target and clears single-owner state once the
-message becomes fanout. Arrival order therefore cannot make only the first bot
-respond, including when Hermes reaches the Hub later than the Node bridges.
+When one human message mentions several bots, every receiving bridge preserves
+the complete structured mention list contained in that one Feishu event. The
+first authenticated mentioned bridge submits the whole set and the Hub creates
+all target dispatches atomically; later deliveries are idempotent. A bridge may
+submit a set only when it is itself among the structured targets. Callback
+arrival order therefore cannot make only the first bot respond.
 
 Dispatches have an explicit lifecycle: `pending -> accepted -> completed` or
 `pending -> accepted -> failed`. A child action must name an accepted parent
 dispatch for the same task and actor. This prevents stale work from spawning
 new work and makes failed runs auditable instead of leaving them accepted.
 
-An Agent delegates by placing one `collaboration_reply` or
+An Agent delegates by placing one `collaboration_reply`, `collaboration_ask` or
 `collaboration_handoff` marker in its final answer. The Bridge, rather than the
 model, consumes that marker, records the causal action, resolves the target's
-current identity, and sends the one real mention in the same topic. The prompt
+current identity, and sends the one real mention in the same topic. A final answer
+may contain multiple complete markers: the Bridge dispatches each in order and
+removes all of them from visible text. Use separate `ask` markers for parallel
+subtasks without changing ownership; `handoff` still transfers ownership. Each
+target retains its own dispatch authorization and delivery failure report.
+The prompt
 contains only the Hub roster observed for that Feishu group; it never exposes
 an `open_id`, a shell command, or a global bot list. Absence from that roster
 means unknown, not absent from the group. Raw Feishu IDs are removed from
 visible collaboration text, and a delivery failure is reported in the topic
 instead of being silently logged.
+
+An `ask` has one additional bridge-owned completion rule shared by every Bot
+adapter: the consulted Bot returns only its result and artifacts. Once the Hub
+has atomically recorded that return, it resolves the **current** owner and
+creates the return dispatch; the producing Bridge sends that same final result
+with one real Feishu mention of that owner. A consulted model must not emit a
+second `reply`/`handoff`/`ask` marker to wake the owner. The Bridge ignores such
+a marker for that run, so Codex, Claude, Antigravity, DeepSeek Harness and
+Hermes cannot produce duplicate owner wake-ups merely because their prompting
+or model behavior differs.
+
+Each computer keeps an append-only local topic ledger containing only messages,
+downloaded attachments and Bot results that its own bridges actually observed.
+Bots on that computer can query it on demand. It is never copied to another
+computer and local paths are never treated as portable. Hub prompts carry the
+current dispatch and a local query command instead of a growing transcript.
+
+A collaboration marker is executable only when its opening and closing tags
+are both present. For a terminal unclosed marker, the Hub records one
+Hub-authorized `repair` action and returns a fixed correction instruction to
+the originating bridge. That bridge asks the same Bot to regenerate only the
+complete marker. No dispatch or real mention is created from malformed text;
+the Hub permits at most one repair for the active run, after which the run is
+recorded as failed if the marker is still invalid.
 
 The identity registry contains routing metadata, never credentials. Each bot's
 credentials remain in its profile. The pilot prepends an identity-neutral
@@ -124,8 +164,9 @@ as another.
 | `assign` | Move to the human-mentioned agent | Initial selection or manual reassignment |
 | `handoff` | Transfer to target | Continue the main task |
 | `ask` | Keep current owner | Focused review or consultation |
-| `return` | Keep current owner | Return findings/artifacts |
+| `return` | Keep current owner | Return findings/artifacts and bridge-wake the current owner once |
 | `complete` | Close task | Owner confirms completion |
+| `repair` | Keep current owner | One Hub-authorized retry for an invalid collaboration marker |
 
 Only the current owner may hand off, ask or complete. The Hub maintains an
 owner lease and derives state by replaying its append-only ledger, so bots do
@@ -138,10 +179,7 @@ Before the original user message, an authorized bridge injects:
 ```text
 collaboration_context
   contract: taskId, currentOwner, yourDispatch, rules
-  projection: coverage, included sequences, omission counts
-  entries: original requirement plus recent visible semantic events
-  artifactCatalog: compact metadata, without paths or locators
-  selectedArtifacts: files explicitly relevant to this dispatch
+  localJournal: this node's topic scope and the local-context query command
 
 bridge_context
   chatId, threadId, sender, mentions, message IDs
@@ -149,43 +187,36 @@ bridge_context
 original user message
 ```
 
-`yourDispatch` remains the single objective for this run; shared history cannot
-bury it. The model is asked for conclusions, evidence, artifact paths and next
-steps, not private reasoning. Its final visible response becomes a reusable
-task event for later authorized participants.
+`yourDispatch` remains the single objective for this run; history cannot bury
+it. The model is asked for conclusions, evidence, artifact paths and next
+steps, not private reasoning. Its final visible response is recorded both as a
+Hub task event and in the local node journal.
 
-The ledger remains the complete append-only fact source. The implemented Hub
-prompt endpoint produces one deterministic projection for every Bot: the
-original task message, at most eight recent semantic message/action/completion
-events, and the current dispatch. Routing, lease, dispatch, acknowledgement and
-artifact events are not repeated as conversation. A semantic entry longer than
-3,000 characters is explicitly marked as an excerpt with its original length.
-The projection reports its covered sequence, included sequences and omission
-counts, so reduction is observable rather than silent.
+The Hub ledger remains the append-only control-plane fact source. Each Worker
+owns a separate observation ledger and bounded topic-memory projection.
+Topics use chatId:threadId; ordinary groups use chatId. Only messages, downloaded
+attachments and visible results actually observed by that Worker are recorded.
+Memory is not synchronized between Workers, and local paths are not cross-node
+Artifact locators.
 
-Artifacts follow demand, not topic age. The prompt carries at most twenty
-catalog rows containing ID, name, producer, kind and size. Full path, locator
-and digest appear only in `selectedArtifacts` when the current objective or
-source references an exact ID/name, or refers to a file type, producer or
-version such as “World's latest PPT.” A Bot can resolve another exact catalog
-entry with `collab-artifact.cmd resolve`; it must not scan the artifact
-directory. This selection is deterministic Hub code, so Hermes is not a
-mandatory secretary model or a per-turn token dependency.
-
-JSONL still grows continuously, startup still replays the complete ledger and
-hot indexes remain in memory. Native Claude/Codex/Hermes sessions may also keep
-their own prior conversation; the compact Hub packet prevents duplicate ledger
-injection but does not erase provider-managed session history. Source-sequenced
-semantic checkpoints, native-session compaction, cold-task archival and
-hot-memory unloading remain Planned P1 in the
-[distributed roadmap](./DISTRIBUTED_DEPLOYMENT_ROADMAP.md). An optional Agent,
-including Hermes, may later publish an auditable checkpoint, but the Hub never
-calls an LLM to decide routing or baseline context.
+Pilot enables SQLite memory by default. The Worker injects sourced current state,
+summary cards and recent originals, with cumulative limits for further retrieval.
+Automatic consolidation preserves sources and blocks silent history loss when
+maintenance fails. Bound commands enforce instance, topic and run fences.
+See [Worker memory operations](./WORKER_MEMORY.md).
+Standard bridges start fresh native work; Hermes retains ownership of native
+sessions. Hub cold storage and Hermes-native session compaction remain separate.
 
 ## Causal Depth, Not Topic Age
 
-`hop` is the depth of the current delegation chain. Every new human assignment
-creates a root at depth 1; only an Agent-to-Agent child increments it. A topic
+`hop` is the depth of nested work delegation, not a message counter. `ask` and
+`handoff` add a level; a consultation return restores its parent's level, and
+ordinary replies do not deepen nesting. Independent autonomous-turn accounting
+still counts every causal message, including returns, and prevents a new reply,
+ask or handoff beyond `maxConversationTurns`; a final return remains deliverable.
+Depth is derived from ancestry, including historical ledgers with old hop values;
+no ledger rewrite or session reset is required. Every new human assignment
+creates a root at depth 1; only an ask/handoff child adds a delegation frame. A topic
 may therefore host any number of legitimate human turns without becoming
 permanently unusable. `maxCausalDepth` limits only recursive wake-up chains.
 Legacy `maxHops` is accepted for manifest migration, but new configuration uses
@@ -228,6 +259,15 @@ keys. `collab-artifact.cmd publish` snapshots the file, sends it through the
 current bot identity, then records the event only after delivery succeeds.
 Inbound attachments are also snapshotted after bridge validation.
 
+Every Pilot-launched Agent also receives its own Hub credential through an
+explicit local tool-boundary capability. Normal bridges use the conventional
+credential environment name; tool runtimes that intentionally scrub
+credential-shaped ambient variables use this declared capability instead. The
+capability is per-Agent, remains local to that Agent process tree, and is never
+put in prompts, logs, or the ledger. This makes artifact delivery independent
+of a model runtime's environment-scrubbing policy without granting an Agent
+another Bot's identity.
+
 Registration does not make file bytes part of every prompt. Catalog metadata is
 cheap and always bounded; a full Artifact record is exposed only when the
 current dispatch references that file. `collab-artifact.cmd resolve --name`
@@ -263,6 +303,38 @@ proxy for `agy.exe`; it does not reinstall the agent, modify authentication
 state, or leak proxy variables to other agents. Connectivity, bridge health and
 authentication are separate diagnostic dimensions.
 
+## Updating an active task
+
+Within the same conversation and Agent instance, an authorized text correction
+can enter the active native run rather than create a second queued job. The Hub
+still owns admission and task identity; the bridge serializes native receipts
+and finalizes against the latest accepted dispatch. This does not share private
+sessions across Agents. Transport support, queue exceptions, uncertain delivery
+and cancellation limits are maintained in [Agent bridges](./AGENT_BRIDGES.md#active-task-text-updates).
+
+## Local storage failures and execution boundaries
+
+The Agent transport and shared persistence have different failure boundaries:
+
+| Path | Design and failure consequence |
+| --- | --- |
+| Codex app-server, DeepSeek Harness, Claude Code | Native execution communicates over process pipes; it does not renew an App IPC file lease. DSH/Claude still create startup files and all bridges use shared persistence. |
+| Antigravity App | Requests, results and leases cross a Sidecar/Hook file boundary. A sustained storage failure makes execution ownership uncertain and must fence the run. |
+| Hermes Hook | Hub coordination uses HTTP and its own gateway lifecycle; it does not use the App file lease. This is not a guarantee about Hermes-internal storage. |
+| Session state, workspace state and session catalog | Serialized atomic writes with bounded replacement retry. Background persistence failure is reported without cancelling native execution; memory state remains, but restart recovery may be stale. |
+| Process registry | Atomic replacement, including synchronous shutdown writes, with bounded retry. Transient reads retry; unreadable or malformed registry data is an error, never an empty fleet. Unknown ownership/locks remain errors; do not start a duplicate process to hide them. |
+| Media cache and Artifact snapshots (including Hermes Hook snapshots) | Retry publication of the already-downloaded/copied file with writer-owned temporary files, never replay the Agent task. Persistent failure fails that file delivery rather than claiming success. |
+
+Shared online file publication retries `EPERM`, `EACCES` and `EBUSY` for up to
+one second; permanent failures propagate immediately. Each writer owns a unique
+temporary file and cleans it on failure. Existing targets remain valid until a
+successful replacement. The shared async helper uses native rename so nested
+library retries cannot silently exceed this budget. Offline profile-directory
+migration/archive operations retain their explicit migration/rollback contracts;
+they are not active-task lease renewal. These protections do not retry arbitrary
+disk writes, bypass persistent permissions, guarantee crash durability, or make
+the Hub ledger/SQLite/model provider infallible.
+
 ## Deployment Shape
 
 `release/hub` builds every maintained adapter for the central deployment;
@@ -272,10 +344,11 @@ processes still use distinct Feishu profiles and environments. The pilot
 manifest describes launch/rollback commands; it does not install or log into
 agents on the user's behalf.
 
-Current distributed intake lets the mentioned execution bridge submit an
-event. A stricter production shape can use a fifth silent coordinator app as
-the single ordered event stream. It never runs a model or replies; execution
-bots consume only their authorized dispatches.
+The default distributed event source preserves the complete structured mention
+list from any one receiving bridge, so `@World @Justice` creates both fan-out
+dispatches without a fifth Feishu app. A silent coordinator remains an optional
+single ordered event source for installations that already operate one; it
+never runs a model or replies, and its credentials stay Git-ignored.
 
 Whatever implementation evolves, these invariants remain: Feishu is the user
 interface, the Hub is task truth, agents preserve their individual abilities,
@@ -288,3 +361,8 @@ Per-Agent credentials constrain caller identity, Artifact provider locators
 express portable locations, and bounded backoff covers ordinary event-order
 jitter. See the [distributed roadmap](./DISTRIBUTED_DEPLOYMENT_ROADMAP.md) for
 automatic materialization, atomic claiming, and production hardening status.
+
+Each Worker now maintains its own bounded topic state, source-linked summaries
+and complete local records. See [Worker memory](./WORKER_MEMORY.md) for enablement,
+budgets, maintenance, source recall and migration; the
+[design contract](./plans/WORKER_TOPIC_MEMORY.md) defines deployment acceptance.

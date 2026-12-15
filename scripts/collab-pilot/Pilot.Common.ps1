@@ -177,6 +177,22 @@ function Initialize-CollabRuntimeState {
     maxConversationTurns = if ($pilot.hub.maxConversationTurns) { [int]$pilot.hub.maxConversationTurns } else { 32 }
     agents = $hubAgents
   }
+  # A coordinator is the canonical Feishu event writer.  It is deliberately
+  # configured in the private Pilot manifest so its App Secret never reaches
+  # the generated runtime config or the repository.
+  if ($pilot.hub.coordinator -and $pilot.hub.coordinator.enabled) {
+    $coordinator = $pilot.hub.coordinator
+    if (!$coordinator.tenant -or !$coordinator.appId -or !$coordinator.appSecretEnv) {
+      throw 'Enabled hub.coordinator requires tenant, appId, and appSecretEnv in the Pilot manifest.'
+    }
+    $config['coordinator'] = [ordered]@{
+      enabled = $true
+      tenant = [string]$coordinator.tenant
+      appId = [string]$coordinator.appId
+      appSecretEnv = [string]$coordinator.appSecretEnv
+      tenantKey = if ($coordinator.tenantKey) { [string]$coordinator.tenantKey } else { Get-CollabTenantKey }
+    }
+  }
   [IO.File]::WriteAllText($script:CollabConfigFile, ($config | ConvertTo-Json -Depth 8))
 }
 
@@ -244,6 +260,36 @@ function Test-CollabPid([object]$ProcessId) {
   return [bool](Get-Process -Id ([int]$ProcessId) -ErrorAction SilentlyContinue)
 }
 
+function Test-CollabHermesGateway([object]$Agent) {
+  if (!$Agent.hermesHook -or !$Agent.hermesHook.enabled) { return $false }
+
+  # `gateway status` exits successfully even when stopped, and may wait on the
+  # Windows service manager. Prefer the native runtime PID record when present.
+  $runtimeState = Join-Path (Expand-CollabValue $Agent.hermesHook.home) 'gateway_state.json'
+  if (Test-Path -LiteralPath $runtimeState) {
+    try {
+      $gatewayState = Get-Content -LiteralPath $runtimeState -Raw -Encoding UTF8 | ConvertFrom-Json
+      $gatewayPid = 0
+      if (![int]::TryParse([string]$gatewayState.pid, [ref]$gatewayPid) -or $gatewayPid -le 0) { return $false }
+      $gatewayProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$gatewayPid" -ErrorAction SilentlyContinue
+      return [bool]($gatewayProcess -and $gatewayProcess.CommandLine -match 'hermes' -and $gatewayProcess.CommandLine -match 'gateway')
+    } catch { return $false }
+  }
+
+  $python = Expand-CollabValue $Agent.original.start.filePath
+  $previousHermesHome = $env:HERMES_HOME
+  try {
+    $env:HERMES_HOME = Expand-CollabValue $Agent.hermesHook.home
+    $statusOutput = & $python -c "import sys; from hermes_cli.main import main; sys.argv=['hermes','gateway','status']; main()" 2>$null
+    return ($LASTEXITCODE -eq 0 -and ($statusOutput -join "`n") -match 'Gateway is running')
+  } catch {
+    return $false
+  } finally {
+    if ($null -eq $previousHermesHome) { Remove-Item Env:HERMES_HOME -ErrorAction SilentlyContinue }
+    else { $env:HERMES_HOME = $previousHermesHome }
+  }
+}
+
 function Start-CollabBackground([string]$Name, [string]$ScriptPath, [string[]]$ScriptArguments = @()) {
   $table = Read-CollabPidTable
   if (Test-CollabPid $table[$Name]) {
@@ -282,6 +328,7 @@ function Install-CollabAgentHook([object]$Agent) {
   New-Item -ItemType Directory -Force -Path $target | Out-Null
   Copy-Item -LiteralPath (Join-Path $script:CollabRepoRoot 'adapters\hermes\HOOK.yaml') -Destination $target -Force
   Copy-Item -LiteralPath (Join-Path $script:CollabRepoRoot 'adapters\hermes\handler.py') -Destination $target -Force
+  Copy-Item -LiteralPath (Join-Path $script:CollabRepoRoot 'adapters\hermes\memory_synthesize.py') -Destination $target -Force
 }
 
 function Remove-CollabAgentHook([object]$Agent) {

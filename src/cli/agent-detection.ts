@@ -2,7 +2,8 @@ import { constants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { delimiter, extname, isAbsolute, join } from 'node:path';
 
-export type AgentKind = 'claude' | 'codex' | 'antigravity' | 'deepseek-harness';
+import type { AgentKind } from '../config/profile-schema';
+export type { AgentKind } from '../config/profile-schema';
 
 export interface DetectedAgent {
   kind: AgentKind;
@@ -48,6 +49,7 @@ export async function detectInstalledAgents(): Promise<DetectedAgent[]> {
   const candidates: Array<{ kind: AgentKind; command: string }> = [
     { kind: 'claude', command: process.env.LARK_CHANNEL_CLAUDE_BIN ?? 'claude' },
     { kind: 'codex', command: process.env.LARK_CHANNEL_CODEX_BIN ?? 'codex' },
+    { kind: 'minimax-code', command: process.env.LARK_CHANNEL_MINIMAX_BIN ?? 'mcode' },
     { kind: 'antigravity', command: process.env.LARK_CHANNEL_ANTIGRAVITY_BIN ?? 'agy' },
     ...(process.env.LARK_CHANNEL_DEEPSEEK_HARNESS_ENTRY
       ? [{ kind: 'deepseek-harness' as const, command: process.env.LARK_CHANNEL_NODE_BIN ?? 'node' }]
