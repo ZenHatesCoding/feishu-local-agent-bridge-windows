@@ -5,6 +5,17 @@ Feishu/Lark, either as independent bots or as a team collaborating in any admitt
 
 [中文说明](./README.zh.md)
 
+## 0.6.0 · 2026-12-15
+
+Pin the Hub with `v0.6.0` and a separate Worker with `v0.6.0-worker`.
+A single PC needs only the Hub distribution. The Worker distribution connects to an existing Hub.
+
+- Since the previous deployment branches, admitted groups retain observations even when a bot is not addressed. A mention of another bot does not wake this one. Worker memory keeps the original records available for retrieval.
+- Since 0.5.0, Antigravity supports the desktop App sidecar and follows App Orchestrator settings. App and CLI workers now schedule automatic summaries only after their own runs, for that conversation alone. Pending batches wait for the next run there.
+- MiniMax Code joins the supported agents. Supported transports can receive corrections during a run. Delivery depends on the adapter. This release also improves recovery from Windows file contention and handles multiple collaboration markers in one reply.
+
+**Upgrade.** Save your local deployment configuration, update the matching branch, run `pnpm install --frozen-lockfile` and `pnpm build`, then restart the affected services. For App installations, follow the [sidecar instructions](./docs/ANTIGRAVITY_DESKTOP.md). Keep credentials, workspaces and runtime data on their original machines. To roll back this distribution, restore build `50d8a03` and its matching configuration. Live two-PC Feishu acceptance for this pair remains pending.
+
 ## Which Branch To Clone
 
 The Hub distribution owns the central service. The Worker distribution ships

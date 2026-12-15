@@ -5,6 +5,16 @@
 
 [English README](./README.md)
 
+## 0.6.0 · 2026-12-15
+
+Hub 对应标签 `v0.6.0`，独立 Worker 对应 `v0.6.0-worker`。单机只需安装 Hub 版。Worker 版连接已有 Hub。
+
+- 相比上一版部署分支，所有获准群聊都会保留旁听记录。只 @ 其他机器人时，当前机器人不会被唤醒。Worker 可按需检索原始记录。
+- 相比 0.5.0，Antigravity 新增桌面 App Sidecar 支持，并跟随 App 的 Orchestrator 设置。App 和 CLI 都只在自己执行后自动整理当前对话，积压批次等该对话下次执行时处理。
+- 新增 MiniMax Code。部分适配器支持在执行中补充修正，具体送达方式取决于适配器。本版还改进了 Windows 文件占用时的恢复，并支持处理一条回复中的多个协作标记。
+
+**升级步骤**：备份本机部署配置，更新对应分支，运行 `pnpm install --frozen-lockfile` 和 `pnpm build`，再重启相关服务。使用 App 时参照 [Sidecar 说明](./docs/ANTIGRAVITY_DESKTOP.zh-CN.md)。凭据、工作区和运行数据留在原机器。回退本发行版时，恢复 `50d8a03` 对应的构建和配置。本次配套版本尚未完成真实双机飞书验收。
+
 ## 该拉哪个分支
 
 仓库负责提供 Hub、协作协议、bridge 适配器和 Windows 进程管理。按机器角色选分支：
