@@ -4,7 +4,9 @@ import type { ClaudePermissionMode, CodexSandboxMode } from '../config/permissio
 export type { ClaudePermissionMode } from '../config/permissions';
 
 export type AgentEvent =
+  | { type: 'input_updated' }
   | { type: 'system'; sessionId?: string; threadId?: string; cwd?: string; model?: string }
+  | { type: 'activity'; summary?: string }
   | { type: 'text'; delta: string }
   | { type: 'thinking'; delta: string }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
@@ -28,6 +30,8 @@ export type AgentEvent =
 export const CLAUDE_DEFAULT_PERMISSION_MODE: ClaudePermissionMode = 'bypassPermissions';
 
 export interface AgentRunOptions {
+  /** Internal synthesis only: no Feishu prompt, session resume or collaboration output. */
+  memoryMode?: boolean;
   runId: string;
   prompt: string;
   cwd?: string;
@@ -50,6 +54,8 @@ export interface AgentRunOptions {
 }
 
 export interface AgentRun {
+  /** Resolves only after the native active conversation accepted the update. */
+  steer?(text: string): Promise<void>;
   readonly runId: string;
   readonly events: AsyncIterable<AgentEvent>;
   stop(): Promise<void>;

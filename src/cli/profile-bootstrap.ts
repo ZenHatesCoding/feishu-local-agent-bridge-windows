@@ -44,6 +44,9 @@ export async function createBootstrapProfileConfig(
           input.deepseekHarnessEntryPath,
         )
       : undefined;
+  const minimaxCode = input.agentKind === 'minimax-code'
+    ? await createBootstrapMiniMaxCodeConfig()
+    : undefined;
   const profile = createDefaultProfileConfig({
     agentKind: input.agentKind,
     accounts: input.accounts,
@@ -51,6 +54,7 @@ export async function createBootstrapProfileConfig(
     secrets: input.secrets,
     ...(codex ? { codex } : {}),
     ...(antigravity ? { antigravity } : {}),
+    ...(minimaxCode ? { minimaxCode } : {}),
     ...(deepseekHarness ? { deepseekHarness } : {}),
   });
   if (workspace) {
@@ -142,6 +146,28 @@ export async function createBootstrapDeepSeekHarnessConfig(
     });
   });
   return { binaryPath: resolvedBinary, entryPath: entry };
+}
+
+export function miniMaxExecutableConfig() {
+  const entryPath = process.env.LARK_CHANNEL_MINIMAX_ENTRY;
+  return {
+    binaryPath: process.env.LARK_CHANNEL_MINIMAX_BIN ?? (entryPath ? process.execPath : 'mcode'),
+    ...(entryPath ? { entryPath } : {}),
+  };
+}
+
+async function createBootstrapMiniMaxCodeConfig() {
+  const config = miniMaxExecutableConfig();
+  const binaryPath = await resolveExecutablePath(config.binaryPath).catch((err: NodeJS.ErrnoException) => {
+    throw new AgentPreflightError({
+      code: codexBootstrapBinaryErrorCode(err.code),
+      agentId: 'minimax-code',
+      agentName: 'MiniMax Code',
+      command: config.binaryPath,
+      errno: err.code,
+    });
+  });
+  return { ...config, binaryPath };
 }
 
 function codexBootstrapBinaryErrorCode(errno: string | undefined) {

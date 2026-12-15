@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $stateDir = Join-Path $repoRoot '.runtime'
 $target = if ($Config) { [IO.Path]::GetFullPath($Config) } else { Join-Path $stateDir 'pilot.local.json' }
-$example = Join-Path $repoRoot 'config\collaboration-pilot.example.json'
+$example = Join-Path $repoRoot 'config\collaboration-worker.example.json'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
 if ((Test-Path -LiteralPath $target) -and !$Force) {
   Write-Output "Keeping existing config: $target"

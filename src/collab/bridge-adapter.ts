@@ -2,9 +2,11 @@ import type { NormalizedMessage } from '@larksuite/channel';
 import { CollaborationClient } from './client';
 import { stripTargetMentionPrefix } from './mentions';
 import type { AgentIdentity, Dispatch } from './types';
+import type { AgentRegistration } from './types';
 import type { NormalizedAttachment } from '../media/attachment';
 import { snapshotArtifact } from './artifact-store';
-import { taskIdFor } from './task-id';
+import { taskIdFor, taskAddressForMessage } from './task-id';
+import { parseAgentRoster, resolveMentionedAgents } from './agent-roster';
 
 export interface BridgeCollaborationDecision {
   managed: boolean;
@@ -12,7 +14,18 @@ export interface BridgeCollaborationDecision {
   promptContext?: string;
   taskId?: string;
   dispatchId?: string;
+  /** The dispatch contract that started this Bot run. */
+  dispatchReason?: Dispatch['reason'];
   reason?: string;
+}
+
+/**
+ * A completed consultation has a Hub-authorized return dispatch.  The bridge
+ * that produced the answer must use this identity for the one real Feishu
+ * mention that wakes the owner; the model never needs to guess a recipient.
+ */
+export interface CollaborationRunFinalization {
+  returnTarget?: AgentIdentity & { dispatchId: string };
 }
 
 export interface CollaborationHandoffIntent {
@@ -25,13 +38,54 @@ export interface CollaborationReplyIntent {
   content: string;
 }
 
-export function extractCollaborationHandoff(content: string): {
+export interface CollaborationAskIntent {
+  targetAgentId: string;
+  content: string;
+}
+
+export interface MalformedCollaborationIntent {
+  kind: 'handoff' | 'reply' | 'ask';
+  targetAgentId: string;
+  content: string;
+}
+
+export function extractCollaborationHandoff(content: string): ReturnType<typeof extractSingleCollaborationIntent> & {
+  additionalActions?: ReturnType<typeof extractSingleCollaborationIntent>[];
+} {
+  const first = extractSingleCollaborationIntent(content);
+  let remaining = first.visibleContent;
+  const additionalActions: ReturnType<typeof extractSingleCollaborationIntent>[] = [];
+  while (true) {
+    const next = extractSingleCollaborationIntent(remaining);
+    if (!(next.handoff || next.reply || next.ask)) break;
+    additionalActions.push(next);
+    remaining = next.visibleContent;
+  }
+  return { ...first, visibleContent: remaining, ...(additionalActions.length ? { additionalActions } : {}) };
+}
+
+function extractSingleCollaborationIntent(content: string): {
   visibleContent: string;
   handoff?: CollaborationHandoffIntent;
   reply?: CollaborationReplyIntent;
+  ask?: CollaborationAskIntent;
+  malformed?: MalformedCollaborationIntent;
 } {
-  const match = /<collaboration_(handoff|reply)\s+target="([a-z0-9_-]+)">\s*([\s\S]*?)\s*<\/collaboration_\1>/i.exec(content);
-  if (!match) return { visibleContent: content };
+  const match = /<collaboration_(handoff|reply|ask)\s+target="([a-z0-9_-]+)">\s*([\s\S]*?)\s*<\/collaboration_\1>/i.exec(content);
+  if (!match) {
+    // A control marker is valid only when it is closed.  A terminal, separate
+    // unclosed marker is surfaced as a validation failure so the originating
+    // agent can correct itself; it is never executed as a delegation.
+    const malformed = /(?:^|\n\s*)(<collaboration_(handoff|reply|ask)\s+target="([a-z0-9_-]+)">\s*([\s\S]*))$/i.exec(content);
+    if (!malformed) return { visibleContent: content };
+    const kind = malformed[2]!.toLocaleLowerCase() as MalformedCollaborationIntent['kind'];
+    const targetAgentId = malformed[3]!.trim();
+    const intentContent = malformed[4]!.trim();
+    return {
+      visibleContent: content.slice(0, malformed.index).trim(),
+      ...(targetAgentId && intentContent ? { malformed: { kind, targetAgentId, content: intentContent } } : {}),
+    };
+  }
   const kind = match[1]!.toLocaleLowerCase();
   const targetAgentId = match[2]!.trim();
   const intentContent = match[3]!.trim();
@@ -40,7 +94,9 @@ export function extractCollaborationHandoff(content: string): {
     ...(targetAgentId && intentContent
       ? kind === 'handoff'
         ? { handoff: { targetAgentId, content: intentContent } }
-        : { reply: { targetAgentId, content: intentContent } }
+        : kind === 'ask'
+          ? { ask: { targetAgentId, content: intentContent } }
+          : { reply: { targetAgentId, content: intentContent } }
       : {}),
   };
 }
@@ -52,6 +108,7 @@ export class BridgeCollaborationAdapter {
     private readonly tenantKey: string,
     private readonly eventSource: 'distributed' | 'coordinator' = 'distributed',
     private readonly artifactRoot?: string,
+    private readonly agentRoster: AgentRegistration[] = [],
   ) {}
 
   registerIdentity(openId: string): Promise<void> {
@@ -62,11 +119,13 @@ export class BridgeCollaborationAdapter {
     }).then(() => undefined);
   }
 
-  async intake(msg: NormalizedMessage): Promise<BridgeCollaborationDecision> {
-    if (msg.chatType === 'p2p' || !msg.threadId) return { managed: false, respond: true };
+  async intake(msg: NormalizedMessage, options: { observeOnly?: boolean } = {}): Promise<BridgeCollaborationDecision> {
+    if (msg.chatType === 'p2p') return { managed: false, respond: !options.observeOnly };
+    const address = taskAddressForMessage(this.tenantKey, msg);
     const actorType = senderTypeOf(msg);
     if (this.eventSource === 'coordinator') {
-      const taskId = taskIdFor({ tenantKey: this.tenantKey, chatId: msg.chatId, threadId: msg.threadId });
+      const taskId = taskIdFor(address);
+      if (options.observeOnly) return { managed: true, respond: false, taskId, reason: 'coordinator owns passive observation' };
       const dispatch = await this.waitForDispatch(taskId);
       if (!dispatch) {
         return { managed: true, respond: false, taskId, reason: 'coordinator has no authorized dispatch' };
@@ -76,7 +135,7 @@ export class BridgeCollaborationAdapter {
     const result = await this.client.submit({
       type: 'message',
       idempotencyKey: `feishu-message:${msg.messageId}`,
-      address: { tenantKey: this.tenantKey, chatId: msg.chatId, threadId: msg.threadId },
+      address,
       messageId: msg.messageId,
       actor: {
         type: actorType,
@@ -84,8 +143,14 @@ export class BridgeCollaborationAdapter {
         ...(msg.senderName ? { name: msg.senderName } : {}),
       },
       content: msg.content || '(empty message)',
-      targetAgentIds: msg.mentionedBot ? [this.agentId] : [],
+      // An unmentioned observer records the message. The mentioned bridge adds
+      // routing when its own delivery arrives, using the same Feishu message ID.
+      targetAgentIds: actorType === 'human' && msg.mentionedBot && !options.observeOnly
+        ? this.observedHumanTargets(msg)
+        : [],
     });
+
+    if (options.observeOnly) return { managed: true, respond: false, taskId: result.task.id, reason: 'observed without execution' };
 
     let dispatch = result.dispatches.find((item) => item.targetAgentId === this.agentId);
     if (!dispatch && actorType === 'agent') {
@@ -110,10 +175,11 @@ export class BridgeCollaborationAdapter {
     runId: string,
     dispatchId: string,
     success: boolean,
-  ): Promise<void> {
+  ): Promise<CollaborationRunFinalization> {
     try {
+      let returnTarget: CollaborationRunFinalization['returnTarget'];
       if (success && content.trim()) {
-        await this.client.submit({
+        const result = await this.client.submit({
           type: 'return',
           idempotencyKey: `agent-result:${this.agentId}:${runId}`,
           taskId,
@@ -121,12 +187,22 @@ export class BridgeCollaborationAdapter {
           causedByDispatchId: dispatchId,
           content,
         });
+        const returnDispatch = result.dispatches.find((dispatch) => dispatch.reason === 'return');
+        if (returnDispatch) {
+          const identity = (await this.client.identities()).agents
+            .find((agent) => agent.id === returnDispatch.targetAgentId);
+          if (!identity) {
+            throw new Error(`return owner has not registered its Feishu identity: ${returnDispatch.targetAgentId}`);
+          }
+          returnTarget = { ...identity, dispatchId: returnDispatch.id };
+        }
       }
       await this.client.acknowledge(dispatchId, {
         agentId: this.agentId,
         status: success ? 'completed' : 'failed',
         idempotencyKey: `${success ? 'complete' : 'fail'}:${dispatchId}:${runId}`,
       });
+      return returnTarget ? { returnTarget } : {};
     } catch (err) {
       if (success) {
         await this.client.acknowledge(dispatchId, {
@@ -146,23 +222,7 @@ export class BridgeCollaborationAdapter {
     content: string;
     runId: string;
   }): Promise<AgentIdentity & { content: string }> {
-    const identity = (await this.client.identities()).agents
-      .find((agent) => agent.id === input.targetAgentId);
-    if (!identity) throw new Error(`target agent has not registered its Feishu identity: ${input.targetAgentId}`);
-    // The bridge adds the one real structured mention when it sends the
-    // message; a hand-written "@open_id Name" prefix would render as a second,
-    // unreadable mention. Keep the ledger and the visible message identical.
-    const content = stripTargetMentionPrefix(input.content, identity);
-    await this.client.submit({
-      type: 'handoff',
-      idempotencyKey: `bridge-handoff:${this.agentId}:${input.runId}:${input.targetAgentId}`,
-      taskId: input.taskId,
-      actorAgentId: this.agentId,
-      causedByDispatchId: input.dispatchId,
-      targetAgentId: input.targetAgentId,
-      content,
-    });
-    return { ...identity, content };
+    return this.createDelegation('handoff', input);
   }
 
   async createReply(input: {
@@ -172,13 +232,60 @@ export class BridgeCollaborationAdapter {
     content: string;
     runId: string;
   }): Promise<AgentIdentity & { content: string }> {
+    return this.createDelegation('reply', input);
+  }
+
+  async createAsk(input: {
+    taskId: string;
+    dispatchId: string;
+    targetAgentId: string;
+    content: string;
+    runId: string;
+  }): Promise<AgentIdentity & { content: string }> {
+    return this.createDelegation('ask', input);
+  }
+
+  /**
+   * Ask the Hub to authorize the single recovery turn permitted for a malformed
+   * collaboration marker. The Hub owns the limit and ledger entry; every bridge
+   * runs the returned prompt against its own agent session.
+   */
+  async requestMarkerRepair(input: {
+    taskId: string;
+    dispatchId: string;
+    runId: string;
+    kind: MalformedCollaborationIntent['kind'];
+    targetAgentId: string;
+    content: string;
+  }): Promise<string> {
+    const result = await this.client.submit({
+      type: 'repair',
+      idempotencyKey: `bridge-marker-repair:${this.agentId}:${input.runId}`,
+      taskId: input.taskId,
+      actorAgentId: this.agentId,
+      causedByDispatchId: input.dispatchId,
+      content: `Unclosed collaboration_${input.kind} marker for ${input.targetAgentId}.`,
+      repair: {
+        kind: input.kind,
+        targetAgentId: input.targetAgentId,
+        content: input.content,
+      },
+    });
+    if (!result.repairPrompt) throw new Error('Hub did not authorize a collaboration marker repair');
+    return result.repairPrompt;
+  }
+
+  private async createDelegation(
+    type: 'reply' | 'handoff' | 'ask',
+    input: { taskId: string; dispatchId: string; targetAgentId: string; content: string; runId: string },
+  ): Promise<AgentIdentity & { content: string }> {
     const identity = (await this.client.identities()).agents
       .find((agent) => agent.id === input.targetAgentId);
     if (!identity) throw new Error(`target agent has not registered its Feishu identity: ${input.targetAgentId}`);
     const content = stripTargetMentionPrefix(input.content, identity);
     await this.client.submit({
-      type: 'reply',
-      idempotencyKey: `bridge-reply:${this.agentId}:${input.runId}:${input.targetAgentId}`,
+      type,
+      idempotencyKey: `bridge-${type}:${this.agentId}:${input.runId}:${input.targetAgentId}`,
       taskId: input.taskId,
       actorAgentId: this.agentId,
       causedByDispatchId: input.dispatchId,
@@ -187,7 +294,6 @@ export class BridgeCollaborationAdapter {
     });
     return { ...identity, content };
   }
-
   async recordAttachments(taskId: string, attachments: readonly NormalizedAttachment[]): Promise<void> {
     if (!this.artifactRoot) return;
     for (const attachment of attachments) {
@@ -229,6 +335,16 @@ export class BridgeCollaborationAdapter {
     return undefined;
   }
 
+  private observedHumanTargets(msg: NormalizedMessage): string[] {
+    // Every delivery of a Feishu rich-text message carries its entire
+    // structured mention list.  Preserve that source fact instead of reducing
+    // it to the receiving bridge.  The self fallback keeps older SDK payloads
+    // compatible while preventing an unmentioned bridge from inventing work.
+    const targets = new Set(resolveMentionedAgents(msg, this.agentRoster));
+    if (msg.mentionedBot) targets.add(this.agentId);
+    return [...targets];
+  }
+
   private async acceptDispatch(
     msg: NormalizedMessage,
     taskId: string,
@@ -246,6 +362,7 @@ export class BridgeCollaborationAdapter {
       promptContext: context.promptContext,
       taskId,
       dispatchId: dispatch.id,
+      dispatchReason: dispatch.reason,
     };
   }
 }
@@ -273,6 +390,7 @@ export function bridgeCollaborationFromEnv(): BridgeCollaborationAdapter | undef
     tenantKey!,
     eventSource,
     process.env.LARK_COLLAB_ARTIFACT_ROOT,
+    parseAgentRoster(process.env.LARK_COLLAB_AGENT_ROSTER),
   );
 }
 

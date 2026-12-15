@@ -4,6 +4,7 @@ import * as lockfile from 'proper-lockfile';
 import { writeFileAtomic } from '../platform/atomic-write';
 import { resolveAppPaths } from './app-paths';
 import {
+  isAgentKind,
   normalizeProfileConfig,
   type AgentKind,
   type ProfileConfig,
@@ -58,6 +59,7 @@ type StoredProfileConfig = Pick<
   | 'codex'
   | 'antigravity'
   | 'deepseekHarness'
+  | 'minimaxCode'
   | 'attachments'
   | 'comments'
   | 'larkCli'
@@ -96,6 +98,7 @@ function serializeProfileConfig(profile: ProfileConfig): StoredProfileConfig {
     permissions: profile.permissions,
     ...(profile.codex ? { codex: profile.codex } : {}),
     ...(profile.antigravity ? { antigravity: profile.antigravity } : {}),
+    ...(profile.minimaxCode ? { minimaxCode: profile.minimaxCode } : {}),
     ...(profile.deepseekHarness ? { deepseekHarness: profile.deepseekHarness } : {}),
     attachments: profile.attachments,
     comments: {},
@@ -296,7 +299,7 @@ async function pathExists(path: string): Promise<boolean> {
 }
 
 export function agentKindFromString(value: string | undefined): AgentKind | undefined {
-  if (value === 'claude' || value === 'codex' || value === 'antigravity' || value === 'deepseek-harness') return value;
+  if (isAgentKind(value)) return value;
   if (value === undefined) return undefined;
   throw new Error(`unsupported agent: ${value}`);
 }

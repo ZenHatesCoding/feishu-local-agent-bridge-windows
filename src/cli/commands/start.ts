@@ -1,8 +1,11 @@
 import dns from 'node:dns';
 import os from 'node:os';
+import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import pkg from '../../../package.json';
 import { AntigravityAdapter } from '../../agent/antigravity/adapter';
+import { AntigravityDesktopAdapter } from '../../agent/antigravity/desktop';
+import { MiniMaxCodeAdapter } from '../../agent/minimax-code/adapter';
 import { DeepSeekHarnessAdapter } from '../../agent/deepseek-harness/adapter';
 import { ClaudeAdapter } from '../../agent/claude/adapter';
 import { CodexAdapter } from '../../agent/codex/adapter';
@@ -16,6 +19,7 @@ import { startChannel, type BridgeChannel } from '../../bot/channel';
 import type { Controls } from '../../commands';
 import type { AppPaths } from '../../config/app-paths';
 import {
+  isAgentKind,
   type AgentKind,
   type ProfileConfig,
 } from '../../config/profile-schema';
@@ -376,16 +380,9 @@ async function checkRuntimeAgentAvailability(agent: AgentAdapter): Promise<Agent
   if (ok) return { ok: true };
   const diagnostic = {
     code: 'agent-binary-not-found' as const,
-    agentId:
-      agent.id === 'codex'
-        ? 'codex' as const
-        : agent.id === 'antigravity'
-          ? 'antigravity' as const
-          : agent.id === 'deepseek-harness'
-            ? 'deepseek-harness' as const
-          : 'claude' as const,
+    agentId: isAgentKind(agent.id) ? agent.id : 'claude' as const,
     agentName: agent.displayName,
-    command: agent.id === 'codex' ? 'codex' : agent.id === 'antigravity' ? 'agy' : agent.id === 'deepseek-harness' ? 'node' : 'claude',
+    command: agent.id === 'antigravity' ? 'agy' : agent.id === 'deepseek-harness' ? 'node' : agent.id,
   };
   return {
     ok: false,
@@ -445,6 +442,11 @@ export function createRuntimeAgent(
   }
   if (profileConfig.agentKind === 'antigravity') {
     const antigravity = profileConfig.antigravity;
+    if (process.env.LARK_CHANNEL_ANTIGRAVITY_TRANSPORT === 'desktop' || antigravity?.transport === 'desktop') {
+      const root = process.env.LARK_ANTIGRAVITY_DESKTOP_ROOT ?? antigravity?.desktopRoot;
+      if (!root) throw new Error('Desktop transport requires antigravity.desktopRoot or LARK_ANTIGRAVITY_DESKTOP_ROOT');
+      return new AntigravityDesktopAdapter(root, larkChannel);
+    }
     if (!antigravity?.binaryPath) {
       throw new Error('antigravity profile requires antigravity.binaryPath');
     }
@@ -455,6 +457,16 @@ export function createRuntimeAgent(
       ...(antigravity.printTimeout ? { printTimeout: antigravity.printTimeout } : {}),
       dangerouslySkipPermissions: antigravity.dangerouslySkipPermissions === true,
       sandbox: antigravity.sandbox === true,
+      larkChannel,
+    });
+  }
+  if (profileConfig.agentKind === 'minimax-code') {
+    const config = profileConfig.minimaxCode;
+    if (!config) throw new Error('minimax-code profile requires minimaxCode.binaryPath');
+    return new MiniMaxCodeAdapter({
+      ...config,
+      dataDir: process.env.LARK_CHANNEL_MINIMAX_DATA_DIR ?? join(appPaths.profileDir, 'minimax-home'),
+      sandbox: profileConfig.sandbox.defaultMode,
       larkChannel,
     });
   }

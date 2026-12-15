@@ -12,6 +12,9 @@ export function buildLarkChannelEnv(context?: LarkChannelEnvContext): NodeJS.Pro
   const env: NodeJS.ProcessEnv = {
     LARK_CHANNEL: '1',
     LARK_CHANNEL_UNATTENDED: '1',
+    // A native bridge owns this lark-cli invocation even on hosts that also run Hermes.
+    HERMES_HOME: undefined,
+    HERMES_GIT_BASH_PATH: undefined,
   };
   const profile = nonEmpty(context?.profile);
   if (profile) env.LARK_CHANNEL_PROFILE = profile;

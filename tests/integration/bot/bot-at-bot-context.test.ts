@@ -7,6 +7,9 @@ import { SessionStore } from '../../../src/session/store.js';
 import { WorkspaceStore } from '../../../src/workspace/store.js';
 import { FakeAgentAdapter } from '../../helpers/fake-agent.js';
 import { createTmpProfile, type TmpProfile } from '../../helpers/tmp-profile.js';
+import { CollaborationHub } from '../../../src/collab/hub.js';
+import { JsonlLedger } from '../../../src/collab/ledger.js';
+import { CollaborationHubServer } from '../../../src/collab/server.js';
 
 const sdkMock = vi.hoisted(() => ({
   channel: undefined as FakeLarkChannel | undefined,
@@ -68,9 +71,96 @@ afterEach(async () => {
   sdkMock.channel = undefined;
   sdkMock.createLarkChannel.mockClear();
   await Promise.all(cleanups.splice(0).map((cleanup) => cleanup()));
+  vi.unstubAllEnvs();
 });
 
 describe('bot identity injection into the agent adapter', () => {
+  it('fences a racing old result when native input receipt fails and never retries the task', async () => {
+    const h = await createHarness();
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    const steer = vi.fn(async () => { throw Error('receipt uncertain'); });
+    const stop = vi.fn(async () => { finish(); });
+    const run = vi.spyOn(h.agent, 'run').mockImplementation(opts => ({
+      runId: opts.runId, steer, stop, async waitForExit() { return true; },
+      events: (async function* () { yield { type: 'activity' as const }; await finished; yield { type: 'text' as const, delta: 'STALE_RESULT' }; yield { type: 'done' as const, terminationReason: 'normal' as const }; })(),
+    }));
+    const rendered: string[] = [];
+    vi.spyOn(h.channel, 'stream').mockImplementation(async (_chat, input) => {
+      if (isMarkdownStreamInput(input)) await input.markdown({ async setContent(text) { rendered.push(text); } });
+    });
+    const send = vi.spyOn(h.channel, 'send');
+    await startTestBridge(h);
+    await h.channel.handlers.message?.(message({ messageId: 'first', content: 'Original', rawSenderType: 'user' }));
+    await waitFor(() => run.mock.calls.length === 1);
+    await h.channel.handlers.message?.(message({ messageId: 'failed-update', content: 'Correction', rawSenderType: 'user' }));
+    await waitFor(() => rendered.some(text => text.includes('old result fenced')));
+    expect(rendered.at(-1)).not.toContain('STALE_RESULT');
+    expect(stop).toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(send.mock.calls)).toContain('未自动重发');
+  });
+  it('delivers a second human mention into the active run instead of starting another run', async () => {
+    const h = await createHarness();
+    const hub = new CollaborationHub(new JsonlLedger(join(h.tmp.profile, 'live-hub.jsonl')), { agents: [{ id: 'world', displayName: 'Agent' }] });
+    await hub.initialize(); hub.registerAgentIdentity('world', 'ou_bot', {});
+    const server = new CollaborationHubServer(hub, { host: '127.0.0.1', port: 0, token: 'test' });
+    const address = await server.listen(); cleanups.push(() => server.close());
+    vi.stubEnv('LARK_COLLAB_HUB_URL', `http://127.0.0.1:${address.port}`);
+    vi.stubEnv('LARK_COLLAB_HUB_TOKEN', 'test'); vi.stubEnv('LARK_COLLAB_AGENT_ID', 'world'); vi.stubEnv('LARK_COLLAB_TENANT_KEY', 'test');
+    let finish!: () => void;
+    const finished = new Promise<void>(resolve => { finish = resolve; });
+    const steer = vi.fn(async () => {});
+    const exited = vi.fn();
+    const run = vi.spyOn(h.agent, 'run').mockImplementation(opts => ({
+      runId: opts.runId, steer,
+      events: (async function* () { yield { type: 'activity' as const }; await finished; yield { type: 'text' as const, delta: 'NEW_RESULT' }; yield { type: 'done' as const, terminationReason: 'normal' as const }; })(),
+      async stop() { finish(); }, async waitForExit() { exited(); return true; },
+    }));
+    const send = vi.spyOn(h.channel, 'send');
+    await startTestBridge(h);
+    await h.channel.handlers.message?.(message({ messageId: 'first', content: 'Original task', rawSenderType: 'user' }));
+    await waitFor(() => run.mock.calls.length === 1);
+    await h.channel.handlers.message?.(message({ messageId: 'correction', content: 'Actually use the new direction', rawSenderType: 'user' }));
+    expect(steer).toHaveBeenCalledTimes(1);
+    expect(steer.mock.calls[0]).toBeDefined();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(send.mock.calls)).toContain('已将这条补充');
+    await h.channel.handlers.message?.(message({ messageId: 'correction', content: 'Actually use the new direction', rawSenderType: 'user' }));
+    expect(steer).toHaveBeenCalledTimes(1);
+    finish();
+    await waitFor(() => exited.mock.calls.length > 0);
+    await waitFor(() => hub.listDispatches('world').some(dispatch => dispatch.status === 'completed'));
+    expect(hub.listDispatches('world').map(dispatch => dispatch.status)).toEqual(['failed', 'completed']);
+  });
+  it('sends two real mentions for two consultation markers in one final answer', async () => {
+    const h = await createHarness();
+    const hub = new CollaborationHub(new JsonlLedger(join(h.tmp.profile, 'hub.jsonl')), {
+      agents: ['world', 'chariot', 'justice'].map(id => ({ id, displayName: id })),
+    });
+    await hub.initialize();
+    hub.registerAgentIdentity('chariot', 'ou_chariot', {});
+    hub.registerAgentIdentity('justice', 'ou_justice', {});
+    const server = new CollaborationHubServer(hub, { host: '127.0.0.1', port: 0, token: 'test' });
+    const address = await server.listen();
+    cleanups.push(() => server.close());
+    vi.stubEnv('LARK_COLLAB_HUB_URL', `http://127.0.0.1:${address.port}`);
+    vi.stubEnv('LARK_COLLAB_HUB_TOKEN', 'test');
+    vi.stubEnv('LARK_COLLAB_AGENT_ID', 'world');
+    vi.stubEnv('LARK_COLLAB_TENANT_KEY', 'test');
+    h.agent = new FakeAgentAdapter({ events: [
+      { type: 'text', delta: 'Plan\n<collaboration_ask target="chariot">Write</collaboration_ask>\n<collaboration_ask target="justice">Draw</collaboration_ask>' },
+      { type: 'done', terminationReason: 'normal' },
+    ] });
+    const send = vi.spyOn(h.channel, 'send');
+    await startTestBridge(h);
+    await h.channel.handlers.message?.(message({ messageId: 'om_parallel', content: 'Plan', rawSenderType: 'user' }));
+    await waitFor(() => hub.listDispatches('justice').length === 1 && send.mock.calls.some(call => JSON.stringify(call[2]).includes('ou_justice')));
+    expect(hub.listDispatches('chariot')).toHaveLength(1);
+    expect(send.mock.calls.filter(call => JSON.stringify(call[2]).includes('ou_chariot'))).toHaveLength(1);
+    expect(send.mock.calls.filter(call => JSON.stringify(call[2]).includes('ou_justice'))).toHaveLength(1);
+    expect(hub.getTask(hub.listDispatches('justice')[0]!.taskId)?.ownerAgentId).toBe('world');
+  });
   it('passes channel.botIdentity to the adapter after connect', async () => {
     const h = await createHarness();
 

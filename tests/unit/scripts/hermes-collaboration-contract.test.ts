@@ -10,7 +10,7 @@ describe('Hermes collaboration Hook contract', () => {
     expect(gatewayPatch).toContain('mentioned_bot');
     expect(gatewayPatch).toContain('self._mentions_self(message)');
     expect(handler).toContain('if not bool(context.get("mentioned_bot"))');
-    expect(handler).toContain('return _pending_dispatch(task_id, agent_id)');
+    expect(handler).toContain('return _wait_for_dispatch(task_id, agent_id)');
     expect(handler).toContain('context["cancel"] = True');
   });
 
@@ -26,5 +26,26 @@ describe('Hermes collaboration Hook contract', () => {
     expect(handler).toContain('"status": "completed"');
     expect(handler).toContain('"status": "failed"');
     expect(handler).toContain('"causedByDispatchId": dispatch_id');
+  });
+
+  it('records observed topics where the local-context reader looks', () => {
+    // One root per agent, one file per topic. A bare
+    // <root>/local-topic-ledger.jsonl is never read by src/collab/local-topic-ledger.ts.
+    expect(handler).toContain('"collaboration", "topics"');
+    expect(handler).toContain('_safe_segment(chat_id)');
+    expect(handler).toContain('_safe_segment(thread_id)');
+    expect(handler).not.toContain('"local-topic-ledger.jsonl"');
+  });
+
+  it('never lets a memory failure suppress the Hub result report', () => {
+    const observe = handler.indexOf('_memory_command("observe"');
+    expect(observe).toBeGreaterThan(-1);
+    // The observe call must be guarded inside _record_local_topic, because _on_end
+    // reports the model result to the Hub only after this returns.
+    const recorder = handler.indexOf('def _record_local_topic');
+    expect(recorder).toBeGreaterThan(-1);
+    expect(recorder).toBeLessThan(observe);
+    expect(handler.lastIndexOf('try:', observe)).toBeGreaterThan(recorder);
+    expect(handler.slice(observe, handler.indexOf('def _request(', observe))).toContain('except Exception');
   });
 });

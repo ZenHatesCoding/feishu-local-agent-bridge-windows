@@ -24,13 +24,14 @@ import {
   runServiceUnregister,
 } from './commands/service';
 import { runStart } from './commands/start';
+import { runLocalContext } from './commands/local-context';
+import { runMemoryCommand, type MemoryCommandOptions } from './commands/memory';
 import {
   runArtifactPublish,
   runArtifactRegisterGit,
   runArtifactResolve,
   runCollaborationAction,
   runCollaborationDelegate,
-  runCollaborationHub,
 } from './commands/hub';
 
 const program = new Command();
@@ -40,17 +41,44 @@ program
   .description('Bridge Feishu/Lark messenger with local CLI coding agents')
   .version(pkg.version, '-v, --version');
 
+const localContext = program
+  .command('local-context')
+  .description('Read this computer\'s observed topic ledger; never queries the Hub');
+
+const memory = program.command('memory').description('Worker-local bounded topic memory, sources and recovery');
+for (const mode of ['status','doctor','read','search','inspect','expand','checkpoint','prepare','maintain','observe','migrate','export','backup','rollback']) {
+  memory.command(mode)
+    .option('--root <directory>', 'unbound local administration only: instance memory root')
+    .option('--owner <id>', 'unbound local administration: instance owner')
+    .option('--tenant <id>', 'unbound local administration: tenant')
+    .option('--scope <topic>', 'unbound local administration: topic scope')
+    .option('--binding <path>', 'host-provided run binding (Hermes); cannot override an ambient binding')
+    .option('--query <text>', 'search keywords')
+    .option('--id <id>', 'event or summary ID')
+    .option('--file <path>', 'candidate input or export/backup destination')
+    .option('--after <sequence>', 'ledger cursor')
+    .option('--limit <count>', 'bounded page size')
+    .option('--offset <characters>', 'source expansion cursor')
+    .option('--revision <number>', 'revision to restore as a new revision')
+    .option('--confirmed-owner', 'explicitly confirm ownership/visibility of a legacy ledger')
+    .action((opts: MemoryCommandOptions) => runMemoryCommand(mode, opts));
+}
+
+for (const mode of ['read', 'search'] as const) {
+  localContext
+    .command(mode)
+    .requiredOption('--scope <chat-or-topic>', 'chat ID, or chatId:threadId for a topic')
+    .option('--query <keywords>', 'required for search; space-separated words')
+    .option('--limit <count>', 'maximum records to return (default 12, maximum 50)')
+    .action(async (opts: { scope: string; query?: string; limit?: string }) => {
+      if (mode === 'search' && !opts.query?.trim()) throw new Error('search requires --query');
+      await runLocalContext(opts);
+    });
+}
+
 const hub = program
   .command('hub')
-  .description('Run the experimental Feishu multi-agent collaboration control plane');
-
-hub
-  .command('run')
-  .description('Run the collaboration hub in the foreground')
-  .requiredOption('-c, --config <path>', 'path to collaboration hub config')
-  .action(async (opts: { config: string }) => {
-    await runCollaborationHub(opts);
-  });
+  .description('Send collaboration actions and artifacts to the central Hub');
 
 for (const action of ['reply', 'handoff', 'ask', 'return', 'complete'] as const) {
   hub
@@ -134,7 +162,7 @@ program
   .description('Run the bridge in the foreground (was `start` in older versions)')
   .option('-c, --config <path>', 'path to config file')
   .option('--profile <name>', 'profile name to run')
-  .option('--agent <kind>', 'agent kind for a new profile (claude, codex, antigravity, or deepseek-harness)')
+  .option('--agent <kind>', 'agent kind for a new profile (claude, codex, antigravity, deepseek-harness, or minimax-code)')
   .option('--workspace <path>', 'initial working directory for first-run profile bootstrap')
   .option('--app-id <id>', 'use an existing Lark/Feishu app instead of QR app creation')
   .option('--app-secret <secret>', 'App Secret for --app-id; prefer interactive input on shared machines')
@@ -158,7 +186,7 @@ program
   .description('Migrate legacy bridge config/state into the current profile layout')
   .option('-c, --config <path>', 'path to config file')
   .option('--profile <name>', 'target profile name for legacy v1 config migration')
-  .option('--agent <kind>', 'agent kind for legacy v1 profile migration (claude, codex, antigravity, or deepseek-harness)')
+  .option('--agent <kind>', 'agent kind for legacy v1 profile migration (claude, codex, antigravity, deepseek-harness, or minimax-code)')
   .action(async (opts: { config?: string; profile?: string; agent?: string }) => {
     await runMigrate(opts);
   });
@@ -177,7 +205,7 @@ profile
 profile
   .command('create <name>')
   .description('Create a profile from QR registration or existing app credentials')
-  .option('--agent <kind>', 'agent kind (claude, codex, antigravity, or deepseek-harness)')
+  .option('--agent <kind>', 'agent kind (claude, codex, antigravity, deepseek-harness, or minimax-code)')
   .option('--workspace <path>', 'initial working directory for this profile')
   .option('--app-id <id>', 'use an existing Lark/Feishu app instead of QR app creation')
   .option('--app-secret <secret>', 'App Secret for --app-id; prefer interactive input on shared machines')
@@ -249,7 +277,7 @@ program
   .command('start')
   .description('Install (if needed) and start the bridge as an OS-managed daemon')
   .option('--profile <name>', 'profile name (defaults to active profile)')
-  .option('--agent <kind>', 'agent kind for first-run profile bootstrap (claude, codex, antigravity, or deepseek-harness)')
+  .option('--agent <kind>', 'agent kind for first-run profile bootstrap (claude, codex, antigravity, deepseek-harness, or minimax-code)')
   .option('--workspace <path>', 'initial working directory for first-run profile bootstrap')
   .option('--app-id <id>', 'use an existing Lark/Feishu app instead of QR app creation')
   .option('--app-secret <secret>', 'App Secret for --app-id; prefer interactive input on shared machines')
