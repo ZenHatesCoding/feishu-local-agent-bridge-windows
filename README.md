@@ -16,6 +16,17 @@ A single PC needs only the Hub distribution. The Worker distribution connects to
 
 **Upgrade.** Save your local deployment configuration, update the matching branch, run `pnpm install --frozen-lockfile` and `pnpm build`, then restart the affected services. For App installations, follow the [sidecar instructions](./docs/ANTIGRAVITY_DESKTOP.md). Keep credentials, workspaces and runtime data on their original machines. To roll back this distribution, restore build `50d8a03` and its matching configuration. Live two-PC Feishu acceptance for this pair remains pending.
 
+### Version archive
+
+The four Feishu branches `develop/hub`, `develop/worker`, `release/hub` and `release/worker` cover development and deployment. LAN development continues on `develop/lan` from the original `codex/lan-collaboration` branch. Before advancing a deployment branch, preserve its exact previous commit under `archive/<role>/v<version>`. Keep these snapshots fixed.
+
+| Version | Hub | Worker |
+| --- | --- | --- |
+| 0.4.1 deployment | `archive/hub/v0.4.1` | `archive/worker/v0.4.1` |
+| 0.5.0 memory milestone | `archive/hub/v0.5.0` | `archive/worker/v0.5.0` |
+
+The 0.5.0 pair records the Hub tag and the matching Worker development snapshot. Deployment branches advanced directly from 0.4.1 to 0.6.0. The earlier unified build is at `archive/unified/v0.4.1`.
+
 ## Which Branch To Clone
 
 The Hub distribution owns the central service. The Worker distribution ships
@@ -29,6 +40,7 @@ branch that matches the machine.
 | `release/hub` | Stable Hub deployment | The machine that runs the Hub (usually also bots) |
 | `develop/hub` | Hub-side development | Hub-side work only |
 | `codex/lan-collaboration` | Private-network experiments | Reference only |
+| `develop/lan` | Independent LAN collaboration development | Keep deployment and data separate |
 | `archive/*` | Earlier packages and milestones | History only |
 
 A Hub-less machine starts here:

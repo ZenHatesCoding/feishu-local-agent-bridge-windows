@@ -15,6 +15,17 @@ Hub 对应标签 `v0.6.0`，独立 Worker 对应 `v0.6.0-worker`。单机只需�
 
 **升级步骤**：备份本机部署配置，更新对应分支，运行 `pnpm install --frozen-lockfile` 和 `pnpm build`，再重启相关服务。使用 App 时参照 [Sidecar 说明](./docs/ANTIGRAVITY_DESKTOP.zh-CN.md)。凭据、工作区和运行数据留在原机器。回退本发行版时，恢复 `50d8a03` 对应的构建和配置。本次配套版本尚未完成真实双机飞书验收。
 
+### 历史版本归档
+
+开发与发布使用 `develop/hub`、`develop/worker`、`release/hub` 和 `release/worker` 四条主线。局域网协作在独立分支 `develop/lan` 开发，保留原实验分支 `codex/lan-collaboration`。发布前将原部署分支的准确提交保存在 `archive/<角色>/v<版本号>`，归档后不再移动。
+
+| 版本 | Hub | Worker |
+| --- | --- | --- |
+| 0.4.1 部署版 | `archive/hub/v0.4.1` | `archive/worker/v0.4.1` |
+| 0.5.0 记忆里程碑 | `archive/hub/v0.5.0` | `archive/worker/v0.5.0` |
+
+0.5.0 保存了 Hub 标签及同期 Worker 开发快照。部署分支从 0.4.1 直接升级到 0.6.0。更早的统一版见 `archive/unified/v0.4.1`。
+
 ## 该拉哪个分支
 
 仓库负责提供 Hub、协作协议、bridge 适配器和 Windows 进程管理。按机器角色选分支：
@@ -26,6 +37,7 @@ Hub 对应标签 `v0.6.0`，独立 Worker 对应 `v0.6.0-worker`。单机只需�
 | `release/hub` | 稳定的 Hub 部署 | 运行 Hub 的机器（通常也跑 bot） |
 | `develop/hub` | Hub 侧开发 | 只做 Hub 侧开发 |
 | `codex/lan-collaboration` | 私网联通实验 | 仅作参考 |
+| `develop/lan` | 独立局域网协作开发 | 保留独立部署和数据目录 |
 | `archive/*` | 早期封装与里程碑 | 仅历史保留 |
 
 无 Hub 的机器从这里开始：
