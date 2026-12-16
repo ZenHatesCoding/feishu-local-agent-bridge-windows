@@ -10,7 +10,7 @@ summaries and source links. Feishu topics span fresh model sessions; model, name
 and cwd do not define identity. The Hub neither synthesizes nor stores local
 memory and grants no colocated-Worker filesystem privileges.
 
-Implemented mechanisms include automatic loading, optional checkpoints, background
+Implemented mechanisms include automatic loading, optional checkpoints, on-demand
 consolidation, hierarchical provenance, expansion, cumulative retrieval,
 pinned constraints, parked work, retries, revisions and legacy import. Local
 automation and host verification do not constitute second-machine Feishu acceptance;
@@ -44,33 +44,27 @@ Optional global/per-agent Pilot configuration:
 }
 ```
 
-Antigravity (App and CLI) consolidates only after its own run, regardless of
-the bot name. To opt in on another standard bridge, set
-`launch.environment.LARK_MEMORY_AFTER_RUN_ONLY` to `"1"` on that agent.
-Passive messages stay available for retrieval. Idle scans stop, and each
-recorded result can trigger at most one eligible batch for that conversation.
-Backlogs and retries wait for another run there. Other bridges keep idle scans by default.
-`backgroundEnabled: false` disables both automatic triggers.
+All Workers record passive messages and results without invoking a model. When
+a run starts, freeze the observation sequence for this conversation. Use a
+contiguous summary prefix and every subsequent whole record, excluding input
+already supplied separately. If that fits, no synthesis runs. Otherwise compact
+older records or merge adjacent summaries, then rebuild the packet. New arrivals
+belong to subsequent input. There is no idle scan or post-result model call.
 
-The allowed total is 4000–128000, bounding memory plus retrieval rather than the
-entire native model window. Accounting conservatively uses UTF-8 bytes including
-wrappers, never Chinese characters divided by four. Defaults reserve roughly
-3000/4000/3000/2000 for state/summaries/recent/cumulative retrieval. Wrappers count;
-optional summaries may be omitted. Effective critical constraints are not truncated.
+The allowed total is 4000–128000 UTF-8 bytes including wrappers and reserved
+retrieval. The default is 12000. The legacy setting `backgroundEnabled: false`
+disables automatic synthesis. The default limit remains eight persisted model
+calls per hour, one structural repair per job and failure backoff from five
+minutes to six hours. Only a later request can trigger automatic retries.
 
-Business preparation never waits for model-backed consolidation or starts it inline.
-It prioritizes human corrections and recent whole records, borrowing unused summary
-capacity within the total budget. `historySelection` reports selected IDs and the
-unexpanded range/count; originals remain available through bound retrieval. The
-coverage cursor never advances merely because records were omitted from a prompt.
-Background-disabled instances retain these reads without performing synthesis.
-Maintenance uses the existing model/login,
-defaults to eight persisted model calls/hour and one structural repair per job,
-and starts failure backoff at five minutes without losing originals. Small updates
-are batched (eight records or about 8 KB). Optional summary condensation uses at
-most the first quarter of the hourly allowance and is skipped while any topic has
-unprocessed originals, reserving the remaining calls for new observations. Repeated
-failures for identical coverage/revision back off exponentially up to six hours.
+If synthesis is unavailable or insufficient, `historySelection.overflow` gives
+the exact interval outside the packet. The agent must call
+`lark-channel-bridge memory history` until `done=true` before relying on that
+history. Each page advances a single pass through this run's interval only.
+This input continuation is separate from optional search and expansion budgets.
+It never advances summary coverage. A failed read cannot justify claiming that
+the agent has seen all the records.
+
 Maintenance uses small, whole source batches; it never truncates a source to
 pretend coverage. Unchanged pinned state is retained by code; a model may omit
 it. Changes still require new human evidence and pass the strict checkpoint
@@ -111,7 +105,7 @@ returns cards before expansion; pagination/cumulative budgets survive subprocess
 Long originals are bounded parts with a complete text blob.
 
 Checkpoints are optional for important corrections, not a per-turn delivery step.
-Automatic ingestion/result capture and background maintenance own persistence.
+Automatic ingestion/result capture and on-demand maintenance own persistence.
 Never advance a checkpoint past unread history. Checkpoint structure:
 
 ```json

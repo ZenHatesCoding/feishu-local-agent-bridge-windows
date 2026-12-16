@@ -137,8 +137,31 @@ export class MemoryStore {
     return this.db.prepare('SELECT id,snippet(search_index,2,\'\',\'\',\'…\',24) AS snippet FROM search_index WHERE topic=? AND search_index MATCH ? AND (id IN (SELECT id FROM events WHERE topic=? AND seq<=?) OR id IN (SELECT id FROM summaries WHERE topic=? AND end_seq<=?) OR (id LIKE \'state_%\' AND EXISTS(SELECT 1 FROM topics WHERE id=? AND state_through<=?)) OR id IN (SELECT \'parked_\'||item_id FROM parked_items WHERE topic=? AND through_seq<=?)) ORDER BY rank LIMIT ?')
       .all(topic, expression, topic, through, topic, through, topic, through, topic, through, Math.min(Math.max(limit, 1), 50));
   }
-  activeSummaries(topic: string): SummaryRow[] {
-    return this.db.prepare('SELECT * FROM summaries WHERE topic=? AND active=1 ORDER BY start_seq DESC LIMIT 100').all(topic) as SummaryRow[];
+  activeSummaries(topic: string, oldestFirst = false): SummaryRow[] {
+    const order = oldestFirst ? 'ASC' : 'DESC';
+    return this.db.prepare('SELECT * FROM summaries WHERE topic=? AND active=1 ORDER BY start_seq ' + order + ' LIMIT 100').all(topic) as SummaryRow[];
+  }
+  // A one-pass continuation of the input, separate from optional search/expand.
+  historyPage(binding: MemoryBinding) {
+    this.validateBinding(binding);
+    return this.transaction(() => {
+      const row = this.db.prepare('SELECT projection FROM runs WHERE id=?').get(binding.runId) as { projection: string };
+      const projection = JSON.parse(row.projection || '{}');
+      const range = projection.overflow;
+      if (!range || range.through > binding.fence || range.after >= range.through) return { records: [], done: true };
+      const records: MemoryEvent[] = [];
+      let bytes = 0;
+      for (const event of this.events(binding.topic, range.after, 100, range.through)) {
+        if (event.seq !== range.after + 1) memoryError('missing-source');
+        bytes += memoryCost(event) + 1;
+        if (records.length && bytes > this.limits.chunk) break;
+        records.push(event);
+        range.after = event.seq;
+      }
+      if (!records.length) memoryError('missing-source');
+      this.db.prepare('UPDATE runs SET projection=? WHERE id=?').run(JSON.stringify(projection), binding.runId);
+      return { records, done: range.after === range.through };
+    });
   }
   bind(topic: string, runId: string = randomUUID(), fence = this.getTopic(topic).next_seq - 1): MemoryBinding {
     const binding = { topic, runId, fence, nonce: randomUUID(), expires: Date.now() + 24 * 3600_000 };
@@ -246,14 +269,14 @@ export class MemoryStore {
       }
     }
   }
-  claimJob(topicId: string, force = false, through = Number.MAX_SAFE_INTEGER): MemoryJob | undefined {
+  claimJob(topicId: string, force = false, through = Number.MAX_SAFE_INTEGER, demand = false): MemoryJob | undefined {
     return this.transaction(() => {
       const now = Date.now();
       this.db.prepare('UPDATE jobs SET status=\'expired\' WHERE status=\'running\' AND expires<?').run(now);
       if (this.db.prepare('SELECT id FROM jobs WHERE topic=? AND status=\'running\'').get(topicId)) return undefined;
       const topic = this.getTopic(topicId);
       const retry = this.db.prepare('SELECT retry_at FROM topics WHERE id=?').get(topicId) as { retry_at: number };
-      if (!force && retry.retry_at > now) return undefined;
+      if ((!force || demand) && retry.retry_at > now) return undefined;
       const quota = this.db.prepare('SELECT COALESCE(SUM(attempts),0) AS count FROM jobs WHERE created>?').get(now - 3600000) as { count: number };
       if (quota.count >= this.limits.maxCalls) return undefined;
       const events = this.events(topicId, topic.state_through, 100, through);
@@ -267,12 +290,24 @@ export class MemoryStore {
           if (cost + memoryCost(event) > this.limits.chunk) break;
           // Small source batches leave room for a useful answer within one
           // bounded model call. A large indivisible record is still kept whole.
-          if (records.length && recordCost + memoryCost(event) > Math.min(this.limits.state, 4000)) break;
+          if (!demand && records.length && recordCost + memoryCost(event) > Math.min(this.limits.state, 4000)) break;
           records.push(event); sources.push(event.id); end = event.seq; cost += memoryCost(event);
           recordCost += memoryCost(event);
         }
         if (!sources.length) { this.recordFailure(topicId, 'source-exceeds-maintenance-budget'); return undefined; }
         if (!force && events.length < 8 && memoryCost(events) < Math.min(8000, this.limits.chunk / 2)) return undefined;
+      } else if (demand) {
+        // Merge adjacent ranges even when other conversations have pending input.
+        kind = 'condense';
+        const nodes = this.activeSummaries(topicId, true);
+        for (const node of nodes) {
+          if (records.length && node.start_seq !== end + 1) break;
+          const card = { id: node.id, start_seq: node.start_seq, end_seq: node.end_seq, text: node.text };
+          if (memoryCost({ currentItems: topic.items, records: [...records, card] }) + 100 > this.limits.chunk) break;
+          if (!records.length) start = node.start_seq;
+          records.push(card); sources.push(node.id); end = node.end_seq;
+        }
+        if (records.length < 2) return undefined;
       } else {
         // Summary-of-summary work is optional. Never consume the calls reserved
         // for new observations (including observations in other topics).

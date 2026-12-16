@@ -24,6 +24,10 @@ export async function runMemoryCommand(mode: string, opts: MemoryCommandOptions)
   let binding: MemoryBinding | undefined = bound?.binding;
   try {
     if (binding) store.validateBinding(binding);
+    if (mode === 'history') {
+      if (!binding) memoryError('run-binding-required');
+      output(store.historyPage(binding)); return;
+    }
     if (mode === 'migrate') {
       if (binding || !opts.file) memoryError('unbound-migrate-file-required');
       output(await importLegacyMemory(store, opts.file, opts.confirmedOwner === true)); return;

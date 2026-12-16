@@ -5,6 +5,8 @@ Feishu/Lark, either as independent bots or as a team collaborating in any admitt
 
 [中文说明](./README.zh.md)
 
+**Development update** · Feishu Workers compact the current conversation on demand before execution. Passive messages, idle time and completed replies trigger no model calls for memory. See [Worker memory](./docs/WORKER_MEMORY.md).
+
 ## 0.6.0 · 2026-12-15
 
 Pin the Hub with `v0.6.0` and a separate Worker with `v0.6.0-worker`.

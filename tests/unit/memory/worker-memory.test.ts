@@ -19,46 +19,50 @@ afterEach(() => {
 });
 
 describe('autonomous Worker topic memory', () => {
-  it('keeps Antigravity passive observations readable without idle or cross-topic work', async () => {
-    vi.stubEnv('LARK_MEMORY_AFTER_RUN_ONLY', undefined);
-    const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', async () => '{}', {}, 'antigravity');
-    vi.useFakeTimers();
-    try {
-      vi.stubEnv('LARK_MEMORY_BACKGROUND', '1');
-      const maintain = vi.spyOn(runtime, 'maintain').mockResolvedValue(true);
-      runtime.startIdle();
-      for (const scope of ['passive', 'active']) {
-        runtime.store.ingest(scope, { origin: 'message:' + scope, kind: 'message', content: 'previous decision' });
-      }
-      await vi.advanceTimersByTimeAsync(90000);
-      expect((await runtime.prepare('passive')).prompt).toContain('previous decision');
-      expect(maintain).not.toHaveBeenCalled();
-      await runtime.maintainAfterRun('active');
-      expect(maintain).toHaveBeenCalledWith(runtime.store.topic('active').id, false, 1);
-      vi.stubEnv('LARK_MEMORY_BACKGROUND', '0');
-      await runtime.maintainAfterRun('active');
-      expect(maintain).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-      vi.unstubAllEnvs();
-      await runtime.close();
-    }
-  });
-  it('uses the adapter rather than the worker name for idle maintenance', async () => {
-    vi.stubEnv('LARK_MEMORY_AFTER_RUN_ONLY', undefined);
+  it.each(['antigravity', 'codex', 'hermes'])('compacts only on demand for %s, with a stable input fence', async host => {
     vi.stubEnv('LARK_MEMORY_BACKGROUND', '1');
-    const runtime = new WorkerMemoryRuntime(root(), 'antigravity', 'tenant', async () => '{}', {}, 'codex');
-    vi.useFakeTimers();
+    const synth = vi.fn(async (prompt: string) => {
+      expect(prompt).not.toContain('other scope');
+      expect(prompt).not.toContain('latest correction');
+      return JSON.stringify({ items: [], summary: 'earlier decisions' });
+    });
+    const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', synth, {}, host);
     try {
-      const maintain = vi.spyOn(runtime, 'maintain').mockResolvedValue(true);
-      runtime.startIdle();
-      await vi.advanceTimersByTimeAsync(30000);
-      expect(maintain).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-      vi.unstubAllEnvs();
-      await runtime.close();
-    }
+      runtime.store.ingest('other', { origin: 'o', kind: 'message', content: 'other scope'.repeat(1000) });
+      runtime.store.ingest('t', { origin: 'first', kind: 'message', content: 'first' });
+      expect((await runtime.prepare('t')).prompt).toContain('first');
+      expect(synth).not.toHaveBeenCalled();
+      for (let i = 0; i < 12; i++) runtime.store.ingest('t', { origin: String(i), kind: 'message', content: 'a'.repeat(1000) });
+      runtime.store.ingest('t', { origin: 'new', kind: 'message', content: 'latest correction', actor: 'human' });
+      runtime.store.ingest('t', { origin: 'current', kind: 'message', content: 'separate input' });
+      const pending = runtime.prepare('t', { excludeOrigins: ['current'] });
+      runtime.store.ingest('t', { origin: 'future', kind: 'message', content: 'future input' });
+      const result = await pending;
+      expect(result.prompt).toContain('earlier decisions');
+      expect(result.prompt).toContain('latest correction');
+      expect(result.prompt).not.toContain('separate input');
+      expect(result.prompt).not.toContain('future input');
+      expect(result.prompt).toContain('"omittedRecords":0');
+      expect(result.binding.fence).toBe(15);
+      expect(synth).toHaveBeenCalled();
+      expect(runtime.store.topic('other').revision).toBe(0);
+      expect(memoryCost(result.prompt) + runtime.store.limits.retrieval).toBeLessThanOrEqual(runtime.store.limits.total);
+    } finally { await runtime.close(); vi.unstubAllEnvs(); }
+  });
+  it('condenses contiguous earlier summaries even with pending work elsewhere', async () => {
+    const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', async () => JSON.stringify({ items: [], summary: 'merged history' }));
+    try {
+      const topic = runtime.store.topic('t');
+      for (let i = 0; i < 5; i++) {
+        runtime.store.ingest('t', { origin: String(i), kind: 'message', content: 'old'.repeat(1000) });
+        runtime.store.checkpoint(topic.id, { baseRevision: i, through: i + 1, items: [], summary: 's'.repeat(2200) });
+      }
+      runtime.store.ingest('other', { origin: 'pending', kind: 'message', content: 'pending' });
+      const result = await runtime.prepare('t');
+      expect(result.prompt).toContain('merged history');
+      expect(result.prompt).toContain('"omittedRecords":0');
+      expect(runtime.store.topic('t').state_through).toBe(5);
+    } finally { await runtime.close(); }
   });
   it('survives restart, deduplicates source IDs, and keeps identical legitimate messages', () => {
     const path = root(), first = store(path);
@@ -237,16 +241,42 @@ describe('bounded automatic consolidation', () => {
       expect(runtime.store.status(topic.id)).toMatchObject({ revision: 0, lastError: expect.any(String) });
     } finally { await runtime.close(); }
   });
-  it('executes with explicit retrievable omissions, without synthesizing or advancing coverage', async () => {
+  it('pages overflow in sequence without advancing coverage or reading later arrivals', async () => {
     const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant');
     try {
       runtime.store.ingest('t', { origin: '1', kind: 'message', content: '大量旧要求'.repeat(600) });
       const prepared = await runtime.prepare('t');
       expect(prepared.prompt).toContain('omittedRecords');
-      expect(prepared.prompt).toContain('bounded-retrieval');
+      expect(prepared.prompt).toContain('paged-history');
+      runtime.store.ingest('t', { origin: 'later', kind: 'message', content: 'later' });
+      expect(() => runtime.store.historyPage({ ...prepared.binding, fence: 500 })).toThrow('invalid-run-binding');
+      const page = runtime.store.historyPage(prepared.binding);
+      expect(page.records.map(record => record.seq)).toEqual([1]);
+      expect(page.done).toBe(true);
+      expect(runtime.store.historyPage(prepared.binding).records).toEqual([]);
       expect(runtime.store.topic('t').state_through).toBe(0);
       expect(memoryCost(prepared.prompt) + runtime.store.limits.retrieval).toBeLessThanOrEqual(12000);
       expect(runtime.store.events(runtime.store.topic('t').id).length).toBeGreaterThan(0);
+    } finally { await runtime.close(); }
+  });
+  it('continues across multiple original pages after a failed compaction without retrying on idle', async () => {
+    const synth = vi.fn(async () => { throw new Error('temporary outage'); });
+    const runtime = new WorkerMemoryRuntime(root(), 'worker-a', 'tenant', synth);
+    try {
+      for (let i = 0; i < 15; i++) runtime.store.ingest('t', { origin: String(i), kind: 'message', content: 'x'.repeat(3000) });
+      const result = await runtime.prepare('t');
+      const ids: number[] = [];
+      for (;;) {
+        const page = runtime.store.historyPage(result.binding);
+        ids.push(...page.records.map(event => event.seq));
+        if (page.done) break;
+      }
+      expect(ids.length).toBeGreaterThan(5);
+      expect(ids).toEqual(Array.from({ length: ids.length }, (_, index) => index + 1));
+      expect(result.prompt).toContain('"seq":15');
+      expect(runtime.store.topic('t').state_through).toBe(0);
+      await runtime.prepare('t');
+      expect(synth).toHaveBeenCalledTimes(1);
     } finally { await runtime.close(); }
   });
   it('does not wait for maintenance of another topic before preparing business work', async () => {
