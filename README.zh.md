@@ -5,6 +5,8 @@
 
 [English README](./README.md)
 
+**开发版** · 飞书 Worker 在执行前按需整理当前对话。旁听、空闲和回复结束后均不调用模型整理记忆。详见[记忆机制](./docs/WORKER_MEMORY.zh-CN.md)。
+
 ## 0.6.0 · 2026-12-15
 
 Hub 对应标签 `v0.6.0`，独立 Worker 对应 `v0.6.0-worker`。单机只需安装 Hub 版。Worker 版连接已有 Hub。

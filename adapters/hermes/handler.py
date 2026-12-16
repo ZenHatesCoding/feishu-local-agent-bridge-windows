@@ -16,7 +16,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import threading
 import asyncio
 import time
 import urllib.error
@@ -44,7 +43,7 @@ def _memory_command(mode: str, scope: str, payload: dict[str, Any] | None = None
             arguments.extend(["--file", temporary])
         env = dict(os.environ)
         env.pop("LARK_MEMORY_BINDING", None)
-        result = subprocess.run(arguments, env=env, capture_output=True, text=True, encoding="utf-8", timeout=150, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        result = subprocess.run(arguments, env=env, capture_output=True, text=True, encoding="utf-8", timeout=1050 if mode == "prepare" else 150, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if result.returncode:
             raise RuntimeError("Worker topic memory command failed: " + mode)
         return json.loads(result.stdout)
@@ -407,14 +406,7 @@ def _on_end(context: dict[str, Any]) -> None:
         })
         return
     _record_local_topic(context, "bot-result", response)
-    if _MEMORY_BY_SESSION.pop(session_id, None) and os.environ.get("LARK_MEMORY_BACKGROUND") != "0":
-        scope = _conversation_scope(context)
-        def maintain_memory() -> None:
-            try:
-                _memory_command("maintain", scope)
-            except Exception:
-                pass  # Persisted originals remain; next prepare retries maintenance.
-        threading.Thread(target=maintain_memory, daemon=True).start()
+    _MEMORY_BY_SESSION.pop(session_id, None)
     _register_artifacts(task_id, agent_id, response, "outbound")
     digest = hashlib.sha256(response.encode("utf-8")).hexdigest()[:24]
     _request("/v1/events", body={

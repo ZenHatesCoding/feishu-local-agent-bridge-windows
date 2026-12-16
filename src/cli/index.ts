@@ -46,7 +46,7 @@ const localContext = program
   .description('Read this computer\'s observed topic ledger; never queries the Hub');
 
 const memory = program.command('memory').description('Worker-local bounded topic memory, sources and recovery');
-for (const mode of ['status','doctor','read','search','inspect','expand','checkpoint','prepare','maintain','observe','migrate','export','backup','rollback']) {
+for (const mode of ['status','doctor','read','history','search','inspect','expand','checkpoint','prepare','maintain','observe','migrate','export','backup','rollback']) {
   memory.command(mode)
     .option('--root <directory>', 'unbound local administration only: instance memory root')
     .option('--owner <id>', 'unbound local administration: instance owner')
