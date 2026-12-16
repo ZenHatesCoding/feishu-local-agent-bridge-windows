@@ -11,4 +11,4 @@ The current user instruction and Hub authorization override historical statement
 
 Memory recording and consolidation are runtime responsibilities. Do not run checkpoint bookkeeping every turn or delay delivery to reorganize memory. Checkpoints are optional for an important correction; never advance coverage over unread records. Use bound search/inspect/expand for explicitly unexpanded history, and pause only a judgment that actually depends on unavailable evidence.
 
-Record current effective facts, not private reasoning or tool dumps. Keep unfinished actions unfinished. Use Artifact locators for portable files. Keep memory bookkeeping out of visible replies; background maintenance also records completed results.
+Record current effective facts, not private reasoning or tool dumps. Keep unfinished actions unfinished. Use Artifact locators for portable files. Keep memory bookkeeping out of visible replies; the bridge records completed results without extra model calls.

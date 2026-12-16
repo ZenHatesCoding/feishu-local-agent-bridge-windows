@@ -329,10 +329,8 @@ its candidate and source.
 
 ### 9.1 Triggers
 
-- After results: missing state updates, significant goals/decisions, stage transitions,
-  handoffs and corrections.
-- Before execution: backlog cannot fit the raw tail or the packet approaches budget.
-- While idle: existing pending work; no new content means no model calls.
+- On observation and completion, persist originals only.
+- Before execution, compact only if summaries and the full delta exceed the budget.
 - Explicit operations: rebuild ranges, correct memory and inspect integrity.
 
 Triggers use new-content size, state transitions, coverage and actual budgets,
@@ -355,11 +353,9 @@ Retain old state/debt; do not present a substring fallback as semantic success.
 
 ### 9.3 Scheduling and failure
 
-Runtime ingestion captures business inputs/results; optional checkpoints correct
-state, and idle work fills historical summaries. Foreground preparation does not
-await consolidation. Small updates are batched; optional condensation must yield
-to pending originals and reserve most call capacity for them. Limit maintenance concurrency, input/output, timeouts,
-calls and cost per instance. Exhaustion leaves visible debt, not infinite retries.
+Workers check the current conversation before executing. Wait for necessary
+compaction within per-instance limits. When it cannot complete, use the run-bound
+history continuation to read uncovered records in order. There is no idle scan.
 
 If bounded raw context covers missing consolidation, normal work continues. If
 critical state is stale and uncovered material cannot fit, defer dependent work

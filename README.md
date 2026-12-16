@@ -7,6 +7,8 @@ Feishu/Lark, either as independent bots or as a team collaborating in any admitt
 
 **LAN development · develop/lan** — [LAN workbench, center and Workers](./docs/plans/LAN_COLLABORATION.md) share the 0.6.0 bridge code. The LAN runner supports Codex, Claude and simulation. Use separate deployment credentials, ports and data. The Feishu release instructions below apply only to Feishu.
 
+**Development update** · Feishu Workers compact the current conversation on demand before execution. Passive messages, idle time and completed replies trigger no model calls for memory. See [Worker memory](./docs/WORKER_MEMORY.md).
+
 ## 0.6.0 · 2026-12-15
 
 Pin the Hub with `v0.6.0` and a separate Worker with `v0.6.0-worker`.

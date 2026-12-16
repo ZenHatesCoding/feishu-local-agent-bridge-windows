@@ -213,7 +213,6 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
     } : undefined,
   );
   await localTopicLedger.load();
-  localTopicLedger.memory?.startIdle(() => activeRuns.snapshot().length === 0);
   const collaborationRuns = new Map<string, {
     promptContext: string;
     taskId: string;
@@ -870,7 +869,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     } catch (error) {
       log.warn('memory', 'prepare-blocked', { error: error instanceof Error ? error.message : 'unavailable' });
       if (collaboration && collaborationRun?.dispatchId) await collaboration.finishRun(collaborationRun.taskId, '', `memory-blocked:${lastMsg.messageId}`, collaborationRun.dispatchId, false).catch(() => {});
-      await channel.send(chatId, { markdown: '本话题的历史记忆尚未整理完成，暂未开始依赖历史的执行。原始记录仍保留，后台会重试；可通过本机 memory status 检查整理状态。' }, { replyTo: lastMsg.messageId, ...(threadId ? { replyInThread: true } : {}) });
+      await channel.send(chatId, { markdown: '本话题的历史记忆尚未整理完成，暂未开始依赖历史的执行。原始记录仍保留，下次执行时会重新检查；可通过本机 memory status 检查整理状态。' }, { replyTo: lastMsg.messageId, ...(threadId ? { replyInThread: true } : {}) });
       return;
     }
   }
@@ -1463,7 +1462,6 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
           extractCollaborationHandoff(renderText(finalAnswerOnlyState(collaborationFinalState))).visibleContent,
         ),
       );
-      void localTopicLedger.memory?.maintainAfterRun(scope).catch(() => {});
       ownerMention = (await recordCollaborationResult(collaborationFinalState))?.ownerMention;
     }
     if (replyMode === 'text' && collaborationFinalState) {

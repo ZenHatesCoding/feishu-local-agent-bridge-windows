@@ -7,6 +7,8 @@
 
 **局域网开发分支 develop/lan** · [工作台、中心与 Worker](./docs/plans/LAN_COLLABORATION.zh-CN.md) 已同步 0.6.0 共享代码。LAN 执行器支持 Codex、Claude 和模拟运行。部署时单独配置凭据、端口和数据目录。下文飞书发布步骤仅适用于飞书。
 
+**开发版** · 飞书 Worker 在执行前按需整理当前对话。旁听、空闲和回复结束后均不调用模型整理记忆。详见[记忆机制](./docs/WORKER_MEMORY.zh-CN.md)。
+
 ## 0.6.0 · 2026-12-15
 
 Hub 对应标签 `v0.6.0`，独立 Worker 对应 `v0.6.0-worker`。单机只需安装 Hub 版。Worker 版连接已有 Hub。
