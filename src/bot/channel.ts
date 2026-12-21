@@ -301,6 +301,16 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
   // unblock arms a fresh quiet-window timer. Net effect: at most one run per
   // chat in flight, and everything sent during a run merges into the next
   // batch (only flushed once 600ms of silence has passed *after* the run).
+  // Acknowledge each admitted message before debounce, queueing or memory preparation.
+  const receipts = new Map<string, ReturnType<typeof addWorkingReaction>>();
+  const acknowledge = (id: string) => {
+    if (!receipts.has(id)) receipts.set(id, addWorkingReaction(channel, id));
+  };
+  const clearReceipt = (id: string) => {
+    const receipt = receipts.get(id);
+    receipts.delete(id);
+    scheduleWorkingReactionCleanup(channel, id, receipt);
+  };
   const pending = new PendingQueue(DEBOUNCE_MS, (scope, batch) => {
     const firstMsg = batch[0];
     if (!firstMsg) return;
@@ -349,6 +359,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       } catch (err) {
         log.fail('flush', err);
       } finally {
+        for (const msg of batch) clearReceipt(msg.messageId);
         pending.unblock(scope);
         log.info('flush', 'end');
       }
@@ -369,6 +380,8 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
           workspaces,
           activeRuns,
           pending,
+          acknowledge,
+          clearReceipt,
           msg,
           controls,
           chatModeCache,
@@ -514,6 +527,7 @@ export async function startChannel(deps: StartChannelDeps): Promise<BridgeChanne
       keepalive.stop();
       await localTopicLedger.memory?.close();
       pending.cancelAll();
+      for (const id of receipts.keys()) clearReceipt(id);
       const [disconnectResult, stopAllResult, ...flushResults] = await Promise.allSettled([
         channel.disconnect(),
         activeRuns.stopAll(),
@@ -580,6 +594,8 @@ interface IntakeDeps {
   workspaces: WorkspaceStore;
   activeRuns: ActiveRuns;
   pending: PendingQueue;
+  acknowledge: (id: string) => void;
+  clearReceipt: (id: string) => void;
   msg: NormalizedMessage;
   controls: Controls;
   chatModeCache: ChatModeCache;
@@ -610,6 +626,8 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     workspaces,
     activeRuns,
     pending,
+    acknowledge,
+    clearReceipt,
     msg,
     controls,
     chatModeCache,
@@ -713,6 +731,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
   });
   if (handled) {
     const dropped = pending.cancel(scope);
+    for (const item of dropped) clearReceipt(item.messageId);
     log.info('intake', 'command', { scope, droppedPending: dropped.length });
     return;
   }
@@ -738,6 +757,7 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
     }
   }
 
+  acknowledge(msg.messageId);
   const active = activeRuns.get(scope);
   const rawSender = (msg.raw as { sender?: { sender_type?: string } } | undefined)?.sender?.sender_type;
   const isBotReturn = (rawSender === 'app' || rawSender === 'bot') && updateAuthority?.dispatchReason === 'return';
@@ -752,6 +772,8 @@ async function intakeMessage(deps: IntakeDeps): Promise<void> {
       collaborationRuns.delete(msg.messageId);
       await channel.send(msg.chatId, { markdown: '当前任务的原生更新未获确认，已请求停止旧运行；未自动重发，以免重复执行。已有成果保留，请确认状态后继续。' }, { replyTo: msg.messageId, ...(msg.threadId ? { replyInThread: true } : {}) });
       return;
+    } finally {
+      clearReceipt(msg.messageId);
     }
     await channel.send(msg.chatId, { markdown: '已将这条补充／修正送入当前任务，保留已有成果继续执行。' }, { replyTo: msg.messageId, ...(msg.threadId ? { replyInThread: true } : {}) });
     return;
@@ -862,10 +884,13 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   if (collaboration && collaborationRun && attachments.length > 0) {
     await collaboration.recordAttachments(collaborationRun.taskId, attachments);
   }
+  const capability = capabilityForProfile(controls.profileConfig);
+  const nativeCodex = capability.agentId === 'codex' && !!process.env.LARK_CODEX_SDK_PYTHON &&
+    !!process.env.LARK_CODEX_SDK_ENTRY && !controls.profileConfig.codex?.ignoreUserConfig;
   let memoryPrepared: Awaited<ReturnType<NonNullable<LocalTopicLedger['memory']>['prepare']>> | undefined;
   if (localTopicLedger.memory) {
     try {
-      memoryPrepared = await localTopicLedger.memory.prepare(scope, { excludeOrigins: batch.map(message => `message:${message.messageId}`) });
+      memoryPrepared = await localTopicLedger.memory.prepare(scope, { nativeThread: nativeCodex, excludeOrigins: batch.map(message => `message:${message.messageId}`) });
     } catch (error) {
       log.warn('memory', 'prepare-blocked', { error: error instanceof Error ? error.message : 'unavailable' });
       if (collaboration && collaborationRun?.dispatchId) await collaboration.finishRun(collaborationRun.taskId, '', `memory-blocked:${lastMsg.messageId}`, collaborationRun.dispatchId, false).catch(() => {});
@@ -908,7 +933,6 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     actorId: firstMsg.senderId,
     ...(threadId ? { threadId } : {}),
   };
-  const capability = capabilityForProfile(controls.profileConfig);
   let flow: Awaited<ReturnType<typeof startRunFlow>>;
   try {
     flow = await startRunFlow({
@@ -925,7 +949,7 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     executor,
     now: Date.now(),
     stopGraceMs: getAgentStopGraceMs(controls.cfg),
-    freshContext: firstMsg.chatType !== 'p2p',
+    freshContext: firstMsg.chatType !== 'p2p' && !nativeCodex,
     env: collaborationRun || memoryPrepared ? {
       ...memoryPrepared?.env,
       ...(collaborationRun ? {
@@ -1063,12 +1087,6 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       }
     : {};
 
-  // For non-card modes Claude's output doesn't surface visually until either
-  // a first streamed token (markdown mode) or the whole run ends (text mode).
-  // Add a "Typing" reaction to the triggering message as an instant ack, but
-  // never let that outbound API call block agent event draining.
-  const reactionPromise =
-    cotEnabled || replyMode === 'card' ? undefined : addWorkingReaction(channel, lastMsg.messageId);
   let collaborationFinalState: RunState | undefined;
   let collaborationFinalized = false;
   let lastStandaloneProgressMinutes = 0;
@@ -1489,7 +1507,6 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     }
   } finally {
     activePolicyFingerprints.delete(scope);
-    scheduleWorkingReactionCleanup(channel, lastMsg.messageId, reactionPromise);
   }
 }
 

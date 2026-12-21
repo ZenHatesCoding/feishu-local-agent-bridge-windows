@@ -160,6 +160,28 @@ node .\dist\cli.js run `
 
 ## Codex
 
+### 官方 SDK 对话模式
+
+建立独立的 Python 3.11 环境，用该环境的 Python 执行
+`-m pip install openai-codex==0.179.0`。只在目标 Codex Worker 的本地 Pilot
+清单中设置下列环境变量。
+
+- `LARK_CODEX_SDK_PYTHON` 指向该环境的 Python 可执行文件。
+- `LARK_CODEX_SDK_ENTRY` 指向 `adapters/codex-sdk/run.py` 的绝对路径。
+
+Codex 可执行文件可以使用绝对路径，也可以使用 PATH 中的命令名。请在各 Bot 自己的启动环境中设置变量。
+
+等 Worker 空闲后重启。[官方 SDK](https://developers.openai.com/codex/sdk/)
+用配置的 Codex 可执行文件启动 App Server，沿用登录、沙箱、工作区和工具环境。
+要求启用用户配置和正常的实时输入通道。每次请求使用独立 SDK 进程，按会话目录
+恢复原生线程，支持重启后续聊。话题、工作区或权限策略变化时分别绑定。
+连续两轮可检查 `session/fresh` 和 `session/resume` 日志。失败后不会自动重放任务。
+回退时删除这两个变量并重启，保留 Worker 记忆库和会话目录。
+
+所有使用 Codex 的飞书 Bot 都可独立启用。每个 Bot 使用自己的飞书配置、工作区和会话目录。话题群按话题续聊，普通群按群续聊。通过路由的消息会在排队前添加敲键盘表情。表情表示已收到消息，任务结束后清除。
+
+### CLI 配置
+
 前置：Codex CLI 已登录，`codex --version` 可用。非标准安装路径可以显式设置：
 
 ```powershell

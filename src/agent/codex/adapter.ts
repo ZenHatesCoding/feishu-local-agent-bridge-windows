@@ -18,6 +18,7 @@ import type {
 import { buildCodexArgs } from './argv';
 import { resolveCodexBinary } from './binary';
 import { CodexJsonlTranslator, type CodexFinishReason } from './jsonl';
+import { startSdkTurn } from './sdk';
 import { startCodexAppServer } from './app-server';
 
 export interface CodexAdapterOptions {
@@ -63,6 +64,10 @@ export class CodexAdapter implements AgentAdapter {
     this.sandbox = opts.sandbox ?? 'danger-full-access';
     this.defaultStopGraceMs = opts.stopGraceMs ?? 5000;
     this.larkChannel = opts.larkChannel;
+    if (this.liveUpdates && !this.ignoreUserConfig && process.env.LARK_CODEX_SDK_PYTHON) {
+      if (!process.env.LARK_CODEX_SDK_ENTRY) throw Error('Missing LARK_CODEX_SDK_ENTRY');
+      log.info('agent', 'codex-sdk-enabled', { transport: 'official-python-sdk' });
+    }
   }
 
   setBotIdentity(identity: AgentBotIdentity): void {
@@ -123,7 +128,15 @@ export class CodexAdapter implements AgentAdapter {
       envOverrides.CODEX_HOME = join(this.profileStateDir, 'codex-home');
     }
     if (!opts.memoryMode && !this.ignoreUserConfig && this.liveUpdates) {
-      return startCodexAppServer(binary, { ...opts, sandbox: opts.sandbox ?? this.sandbox, prompt: prefixBridgeSystemPrompt(opts.prompt, this.botIdentity) }, mergeProcessEnv(process.env, envOverrides), this.ignoreRules);
+      const request = { ...opts, sandbox: opts.sandbox ?? this.sandbox, prompt: prefixBridgeSystemPrompt(opts.prompt, this.botIdentity) };
+      const env = mergeProcessEnv(process.env, envOverrides);
+      const python = process.env.LARK_CODEX_SDK_PYTHON;
+      if (python) {
+        const entry = process.env.LARK_CODEX_SDK_ENTRY;
+        if (!entry) throw Error('Missing LARK_CODEX_SDK_ENTRY');
+        return startSdkTurn(python, entry, binary, request, env, this.ignoreRules);
+      }
+      return startCodexAppServer(binary, request, env, this.ignoreRules);
     }
     const child = spawnProcess(binary, args, {
       cwd: opts.cwd,

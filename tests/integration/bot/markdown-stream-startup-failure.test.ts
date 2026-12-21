@@ -79,6 +79,20 @@ afterEach(async () => {
 });
 
 describe('markdown stream startup failures', () => {
+  it('acknowledges each message before batch preparation and clears both after failure', async () => {
+    const h = await createHarness();
+    await startTestBridge(h);
+    const reactions = h.channel.rawClient.im.v1.messageReaction;
+    for (const id of ['om_first', 'om_second']) {
+      await h.channel.handlers.message?.(message(id, id));
+      expect(h.agent.runOptions).toHaveLength(0);
+      expect(reactions.create).toHaveBeenCalledWith(expect.objectContaining({ path: { message_id: id } }));
+    }
+    await waitFor(() => reactions.delete.mock.calls.length === 2);
+    expect(reactions.create).toHaveBeenCalledTimes(2);
+    expect(h.agent.runOptions).toHaveLength(1);
+  });
+
   it('does not leave the IM queue blocked when the agent exits before stream producer starts', async () => {
     const h = await createHarness();
     await startTestBridge(h);

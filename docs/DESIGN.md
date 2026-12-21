@@ -204,7 +204,7 @@ summary cards and recent originals, with cumulative limits for further retrieval
 Automatic consolidation preserves sources and blocks silent history loss when
 maintenance fails. Bound commands enforce instance, topic and run fences.
 See [Worker memory operations](./WORKER_MEMORY.md).
-Standard bridges start fresh native work; Hermes retains ownership of native
+Group turns normally start fresh. Codex SDK mode resumes a worker-local native thread for the same scope, workspace and policy; Hermes retains ownership of native
 sessions. Hub cold storage and Hermes-native session compaction remain separate.
 
 ## Causal Depth, Not Topic Age
