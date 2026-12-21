@@ -5,7 +5,7 @@
 
 [English README](./README.md)
 
-**开发版** · 飞书 Worker 在执行前按需整理当前对话。旁听、空闲和回复结束后均不调用模型整理记忆。详见[记忆机制](./docs/WORKER_MEMORY.zh-CN.md)。
+**开发版** · 飞书消息通过路由后立即添加回执。任何 Codex Bot 都可单独启用[官方 SDK 对话模式](./docs/AGENT_BRIDGES.zh-CN.md)，重启后按话题续聊。其他默认开启记忆的 Worker 继续[按需整理历史](./docs/WORKER_MEMORY.zh-CN.md)。
 
 ## 0.6.0 · 2026-12-15
 

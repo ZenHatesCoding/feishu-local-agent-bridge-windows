@@ -332,3 +332,28 @@ describe('bounded automatic consolidation', () => {
     finally { await runtime.close(); }
   });
 });
+
+it('keeps prior originals available on SDK turns without synchronous consolidation', async () => {
+  const synth = vi.fn(async () => JSON.stringify({ items: [], summary: 'abridged' }));
+  const runtime = new WorkerMemoryRuntime(root(), 'codex-test', 'tenant', synth);
+  try {
+    runtime.store.ingest('topic', { origin: 'plan', kind: 'bot-result', content: 'outline-original' });
+    runtime.store.ingest('other', { origin: 'other', kind: 'message', content: 'private-other' });
+    for (let i = 0; i < 14; i++) {
+      runtime.store.ingest('topic', { origin: String(i), kind: 'message', content: 'a'.repeat(1100) });
+    }
+    await runtime.prepare('topic');
+    expect(runtime.store.topic('topic').state_through).toBeGreaterThan(0);
+    synth.mockClear();
+    runtime.store.ingest('topic', { origin: 'passive', kind: 'message', content: 'observed correction' });
+    runtime.store.ingest('topic', { origin: 'current', kind: 'message', content: 'separate request' });
+    const prepared = await runtime.prepare('topic', { nativeThread: true, excludeOrigins: ['current'] });
+    runtime.store.ingest('topic', { origin: 'later', kind: 'message', content: 'later input' });
+    expect(synth).not.toHaveBeenCalled();
+    expect(prepared.prompt).toContain('observed correction');
+    expect(prepared.prompt).not.toContain('abridged');
+    const page = runtime.store.historyPage(prepared.binding);
+    expect(page.records[0]?.content).toBe('outline-original');
+    expect(prepared.prompt + JSON.stringify(page)).not.toMatch(/private-other|later input|separate request/);
+  } finally { await runtime.close(); }
+});

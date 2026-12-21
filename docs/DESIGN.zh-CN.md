@@ -273,7 +273,7 @@ Hub 账本仍是追加式控制面事实来源。每个 Worker 独立维护观�
 Pilot 默认启用 SQLite 记忆。Worker 自动注入带来源的当前状态、摘要卡片和近期原文，
 进一步检索受累计预算限制。自动归纳保留来源；维护失败时阻止静默丢失历史。
 绑定命令校验实例、话题和运行边界，详见[Worker 记忆运维](./WORKER_MEMORY.zh-CN.md)。
-标准 bridge 每轮启动新的原生运行；Hermes 保留原生 session 的控制。Hub 冷存储和
+群聊默认每轮新建会话。Codex SDK 模式在同一会话范围、工作区及权限策略下恢复本 Worker 的原生线程；Hermes 保留原生 session 的控制。Hub 冷存储和
 Hermes 原生 session 压缩仍是独立工作。
 
 ## 转发层级是因果链，不是话题寿命
