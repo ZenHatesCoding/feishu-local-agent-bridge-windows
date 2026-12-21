@@ -334,8 +334,7 @@ Hub 账本仍是完整、追加式的控制面事实来源（任务、所有权�
 
 Bot 需要旧信息时，使用当前 scope 执行 `lark-channel-bridge local-context read` 或
 `search`；查询先按 scope 精确匹配过滤（scope 不同的记录不可见），最多返回 50 条，
-按时间升序取最新的若干条。标准 bridge 的普通群和话题轮次会启动新的模型工作，而不是
-恢复先前 provider session，所以账本不会变成隐式、无限增长的提示词。Hermes 保留对自己
+按时间升序取最新的若干条。群聊默认每轮新建会话。Codex SDK 模式在同一会话范围、工作区及权限策略下恢复本 Worker 的原生线程。Hermes 保留对自己
 原生 session 的控制；Hook 同样不会收到 Hub 历史重放，但模型提供方一侧的 session 保留
 不由本项目控制。账本保留策略、Hub 冷存储和 Hermes 原生 session 压缩仍是路线图工作，
 阶段状态见[跨电脑路线图](./DISTRIBUTED_DEPLOYMENT_ROADMAP.zh-CN.md)。

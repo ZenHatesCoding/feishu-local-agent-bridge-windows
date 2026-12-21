@@ -275,6 +275,31 @@ so you see the real cause instead of an empty answer.
 
 ## Codex
 
+### Official SDK mode for conversations
+
+Install Python 3.11 in a dedicated environment and run its Python with
+`-m pip install openai-codex==0.179.0`. Set these two environment variables
+only for the intended Codex worker in its local Pilot manifest.
+
+- `LARK_CODEX_SDK_PYTHON` points to the environment's Python executable.
+- `LARK_CODEX_SDK_ENTRY` points to the absolute path of `adapters/codex-sdk/run.py`.
+
+Use an absolute Codex executable path or a launcher on PATH. Set these variables in each bot’s own launch environment.
+
+Restart the idle worker. The [official SDK](https://developers.openai.com/codex/sdk/)
+starts App Server with the configured Codex executable and existing login,
+sandbox, workspace and tool environment. This requires the normal live
+transport with user config enabled. Each request gets a separate SDK process.
+A matching session catalog entry resumes the native thread, including after
+restart. A new topic, workspace or policy uses a distinct binding. Check
+`session/fresh` then `session/resume` on consecutive turns. A failed turn
+is never automatically replayed. Remove both variables and restart to revert.
+Keep the worker memory database and session catalog in place.
+
+Any Feishu bot using Codex can opt in independently. Keep each bot’s Feishu profile, workspace and session catalog separate. A topic has its own conversation. A group without topics uses the group itself. Routed messages receive a Typing reaction before queueing to acknowledge receipt. The bridge removes it when processing ends.
+
+### CLI configuration
+
 Prerequisite: Codex CLI installed and logged in, with `codex --version`
 working. A non-standard install path is supplied when the profile is created:
 

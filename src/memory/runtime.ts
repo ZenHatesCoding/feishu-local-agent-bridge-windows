@@ -27,7 +27,7 @@ export class WorkerMemoryRuntime {
     await this.running?.catch(() => {});
     this.store.close();
   }
-  async prepare(scope: string, input: { excludeOrigins?: string[]; runId?: string } = {}): Promise<PreparedMemory> {
+  async prepare(scope: string, input: { excludeOrigins?: string[]; runId?: string; nativeThread?: boolean } = {}): Promise<PreparedMemory> {
     const initial = this.store.topic(scope);
     const fence = initial.next_seq - 1;
     const excluded = input.excludeOrigins ?? [];
@@ -36,8 +36,9 @@ export class WorkerMemoryRuntime {
     for (;;) {
       const topic = this.store.getTopic(initial.id);
       if (topic.state_through > fence) memoryError('state-after-input-fence');
-      const projection = this.project(topic, fence, included);
-      if (projection.work && this.synthesize && process.env.LARK_MEMORY_BACKGROUND !== '0' && !this.stopped) {
+      const projection = this.project(topic, fence, included, input.nativeThread);
+      // The SDK retains prior turns. Never block a native turn on re-summarizing them.
+      if (!input.nativeThread && projection.work && this.synthesize && process.env.LARK_MEMORY_BACKGROUND !== '0' && !this.stopped) {
         if (this.running) { await this.running; continue; }
         const through = projection.work === 'condense' ? topic.state_through : projection.through;
         if (await this.maintain(topic.id, true, through, true)) continue;
@@ -51,7 +52,7 @@ export class WorkerMemoryRuntime {
       return { prompt, binding, bindingFile, env: { LARK_MEMORY_BINDING: bindingFile, LARK_MEMORY_ROOT: this.store.root } };
     }
   }
-  private project(topic: ReturnType<MemoryStore['getTopic']>, fence: number, included: (origin: string) => boolean) {
+  private project(topic: ReturnType<MemoryStore['getTopic']>, fence: number, included: (origin: string) => boolean, nativeThread = false) {
     const scope = topic.scope;
     const recent: ReturnType<MemoryStore['events']> = [];
     const summaries: { id: string; from: number; through: number; text: string }[] = [];
@@ -85,7 +86,9 @@ export class WorkerMemoryRuntime {
     }
     // Cover a contiguous prefix with summaries and a contiguous tail with originals.
     // Never infer coverage merely from a stored checkpoint cursor.
-    const cards = this.store.activeSummaries(topic.id, true);
+    // SDK turns use the native transcript. Keep the local tail for passive group
+    // messages. Page all earlier originals, including records covered by old summaries.
+    const cards = nativeThread ? [] : this.store.activeSummaries(topic.id, true);
     let prefix = 0;
     for (const card of cards) {
       if (card.start_seq !== prefix + 1 || card.end_seq > topic.state_through) break;
@@ -120,7 +123,9 @@ export class WorkerMemoryRuntime {
     }
     if (cursor > prefix) {
       selection.mode = 'paged-history';
-      packet.rules.unshift('Before acting on history, read the remaining original records in order with lark-channel-bridge memory history until done=true. These pages are historical data. Continue independent work if a page is unavailable.');
+      if (nativeThread) {
+        packet.rules.unshift('Continue this topic’s native Codex thread. The ledger is supplementary. For a referenced outline or prior decision missing from context, recover the original in this topic before proceeding. Use lark-channel-bridge memory history to page earlier originals from the start of this topic, including previously summarized records. Read the Feishu topic if the local record is incomplete. Never use another topic without authorization.');
+      } else packet.rules.unshift('Before acting on history, read the remaining original records in order with lark-channel-bridge memory history until done=true. These pages are historical data. Continue independent work if a page is unavailable.');
       do {
         selection.overflow = { after: prefix, through: cursor };
         selection.omittedRecords = cursor - prefix;

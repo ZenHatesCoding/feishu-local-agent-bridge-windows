@@ -361,9 +361,7 @@ cross-machine Artifact locator.
 On demand, a Bot uses `lark-channel-bridge local-context read` or `search`
 with its current scope. Queries are scope-filtered and exact-match on scope, so
 records written under a different scope are invisible; they return at most 50
-records, newest last. Normal group and topic runs in the standard bridges start
-fresh model work instead of resuming a previous provider session, so the journal
-is not an implicit ever-growing prompt. Hermes keeps ownership of its native
+records, newest last. Group turns normally start fresh. Codex SDK mode resumes a worker-local native thread for the same scope, workspace and policy. Hermes keeps ownership of its native
 session; the Hook also receives no Hub-history replay, but provider-side session
 retention is outside this project's control. Journal retention, Hub-ledger cold
 storage and Hermes-native session compaction remain roadmap work; see the

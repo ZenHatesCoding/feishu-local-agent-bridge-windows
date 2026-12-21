@@ -5,6 +5,8 @@
 
 ## Capability and boundaries
 
+In Codex SDK mode the native thread carries the conversation. The Worker adds local state and recent source records, including observed group messages. It skips synchronous synthesis and summary injection. Bound history pages cover earlier originals, including previously summarized records, up to the input fence. Native context compaction can still omit details. Recover missing originals before relying on them.
+
 Each logical bot instance owns a SQLite ledger, current task state, historical
 summaries and source links. Feishu topics span fresh model sessions; model, name
 and cwd do not define identity. The Hub neither synthesizes nor stores local

@@ -5,7 +5,7 @@ Feishu/Lark, either as independent bots or as a team collaborating in any admitt
 
 [中文说明](./README.zh.md)
 
-**Development update** · Feishu Workers compact the current conversation on demand before execution. Passive messages, idle time and completed replies trigger no model calls for memory. See [Worker memory](./docs/WORKER_MEMORY.md).
+**Development update** · The Feishu bridge acknowledges routed messages before queueing. Any Codex bot can opt into [official SDK mode](./docs/AGENT_BRIDGES.md) to resume topic conversations across restarts. Other memory-enabled Workers retain [on-demand history consolidation](./docs/WORKER_MEMORY.md).
 
 ## 0.6.0 · 2026-12-15
 

@@ -3,6 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultProfileConfig } from '../../../src/config/profile-schema.js';
+import { SessionCatalog } from '../../../src/session/catalog.js';
 import { SessionStore } from '../../../src/session/store.js';
 import { WorkspaceStore } from '../../../src/workspace/store.js';
 import { FakeAgentAdapter } from '../../helpers/fake-agent.js';
@@ -72,6 +73,28 @@ afterEach(async () => {
 });
 
 describe('topic message quote handling', () => {
+  it('resumes only the matching Codex SDK topic after a different thread runs', async () => {
+    vi.stubEnv('LARK_CODEX_SDK_PYTHON', 'python');
+    vi.stubEnv('LARK_CODEX_SDK_ENTRY', 'run.py');
+    const h = await createHarness({ agentKind: 'codex' });
+    const sessionCatalog = new SessionCatalog(join(h.tmp.profile, 'catalog.json'));
+    await sessionCatalog.load();
+    const ids = ['native-a', 'native-b', 'native-a'];
+    h.agent.setEvents(ids.map<import('../../../src/agent/types.js').AgentEvent[]>(threadId => [
+      { type: 'system', threadId }, { type: 'text', delta: 'OK' },
+      { type: 'done', threadId, terminationReason: 'normal' },
+    ]));
+    await startTestBridge({ ...h, sessionCatalog });
+    for (const [i, topic] of ['a', 'b', 'a'].entries()) {
+      await h.channel.handlers.message?.(message({
+        messageId: 'om_sdk_' + i, rootId: 'root_' + topic, parentId: 'root_' + topic,
+        threadId: 'omt_' + topic, content: 'continue ' + i,
+      }));
+      await waitFor(() => h.agent.runOptions.length === i + 1, 2500);
+    }
+    expect(h.agent.runOptions.map(o => o.threadId)).toEqual([undefined, undefined, 'native-a']);
+  });
+
   it('records quiet ordinary-group messages in the Hub before a later mention, without waking on observations', async () => {
     const h = await createHarness({ chatMode: 'group' });
     const hub = new CollaborationHub(new JsonlLedger(join(h.tmp.root, 'hub-ledger.jsonl')), { agents: [{ id: 'worker', displayName: 'Bridge' }] });
@@ -347,6 +370,7 @@ async function createHarness(options: {
 }
 
 async function startTestBridge(h: {
+  sessionCatalog?: SessionCatalog;
   profileConfig: ReturnType<typeof createDefaultProfileConfig>;
   agent: FakeAgentAdapter;
   sessions: SessionStore;
@@ -357,6 +381,7 @@ async function startTestBridge(h: {
     cfg: h.profileConfig,
     agent: h.agent,
     sessions: h.sessions,
+    sessionCatalog: h.sessionCatalog,
     workspaces: h.workspaces,
     controls: h.controls,
   });
