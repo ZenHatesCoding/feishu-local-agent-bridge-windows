@@ -45,6 +45,9 @@ describe('collaboration context', () => {
     };
     const context = buildCollaborationContext({ task, dispatch, entries: [], artifacts: [artifact] });
     expect(context).not.toContain('other-node');
+    expect(context).toContain('"id":"ppt","name":"deck.pptx"');
+    expect(context).toContain('collab-artifact.cmd resolve');
+    expect(context).not.toContain('localPath');
     expect(context).toContain('never invent a remote local path');
   });
 });

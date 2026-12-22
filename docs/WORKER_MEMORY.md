@@ -22,6 +22,14 @@ Complete means permitted observations, not every group message. Undelivered and
 unattributed historical records remain unknown. Private reasoning and credentials
 are not collected as task memory.
 
+### Deliverables and original records
+
+The Hub lists the five most recent visible deliverables by name and ID. Resolve other versions on demand with the current task's `collab-artifact.cmd resolve` command. Use portable locators across machines. Local paths belong to their own node. Attachments retain metadata. Workers project prior agent replies of at least 2048 UTF-8 bytes as local file references. Originals remain available on demand. Human requests and corrections are exempt from this substitution.
+
+Codex SDK deduplicates by topic and native thread. Only successful turns confirm input and response delivery. New passive messages remain eligible for later input. The bridge sets Codex auto-compaction to 96000 tokens and the individual tool result history budget to 4096 tokens by default. Override them per worker with `LARK_CODEX_AUTO_COMPACT_TOKENS` and `LARK_CODEX_TOOL_OUTPUT_TOKENS`. Native compaction cannot guarantee eviction of specific previews. Inspect relevant pages while editing and verify affected layouts and the final deck.
+
+Update the Hub and each Worker node, then restart the affected services after active turns finish. A Hub update alone leaves remote memory handling unchanged. Keep existing history and threads. To verify rollout, revise a document twice in one topic and check that the earlier version can be retrieved by reference and the latest correction still applies. Selective reads and preview reuse depend on the agent. This change adds no usage monitoring.
+
 ## Enablement and configuration
 
 Pilot enables local memory by default. all/worker share the same implementation;
@@ -60,9 +68,7 @@ calls per hour, one structural repair per job and failure backoff from five
 minutes to six hours. Only a later request can trigger automatic retries.
 
 If synthesis is unavailable or insufficient, `historySelection.overflow` gives
-the exact interval outside the packet. The agent must call
-`lark-channel-bridge memory history` until `done=true` before relying on that
-history. Each page advances a single pass through this run's interval only.
+the exact interval outside the packet. Read `lark-channel-bridge memory history` only when missing evidence is needed. Stop once it is found. Each page advances a single pass through this run's interval only.
 This input continuation is separate from optional search and expansion budgets.
 It never advances summary coverage. A failed read cannot justify claiming that
 the agent has seen all the records.

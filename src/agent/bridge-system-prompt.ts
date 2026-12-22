@@ -161,7 +161,11 @@ export function prefixBridgeSystemPrompt(
   return `${buildBridgeSystemPrompt(identity)}\n\n${FILE_SENDING_PROMPT}\n\n## user_message\n\n${prompt}`;
 }
 
-const FILE_SENDING_PROMPT = `## Sending files and images
+const FILE_SENDING_PROMPT = `## Working with deliverables
+
+Treat earlier files as references. Use the latest relevant version and inspect only the requested slides, pages, ranges or script sections. Keep scripts, full tables, previews and verbose logs on disk. Inspect changed slides and affected layouts, reuse unchanged previews, and verify the final deck for regressions. Report decisions and file references concisely. Preserve the user's exact constraints, corrections and approved outline. Retrieve originals when needed.
+
+## Sending files and images
 
 When the user asks you to create and send a file, first create the local file in the current working directory. If a \`collaboration_context\` is present, use its \`collab-artifact.cmd publish\` command so later agents receive a durable shared copy. Otherwise send it with the current profile's lark-cli:
 
