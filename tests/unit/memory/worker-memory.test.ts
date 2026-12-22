@@ -357,3 +357,46 @@ it('keeps prior originals available on SDK turns without synchronous consolidati
     expect(prepared.prompt + JSON.stringify(page)).not.toMatch(/private-other|later input|separate request/);
   } finally { await runtime.close(); }
 });
+
+describe('reference-only history', () => {
+  it('keeps long bot documents available on demand and preserves human corrections verbatim', async () => {
+    const runtime = new WorkerMemoryRuntime(root(), 'test-agent', 'tenant');
+    try {
+      const body = 'research appendix '.repeat(500);
+      const correction = 'preserve this correction '.repeat(90);
+      const original = runtime.store.ingest('a', { origin: 'bot-result:x', kind: 'bot-result', actor: 'agent', content: body });
+      runtime.store.ingest('a', { origin: 'message:m', kind: 'message', actor: 'human', content: correction });
+      const ref = JSON.parse(runtime.store.forPrompt(original).content);
+      expect(readFileSync(ref.document, 'utf8')).toBe(body);
+      for (const nativeThread of [true, false]) {
+        const { prompt } = await runtime.prepare('a', { nativeThread });
+        expect(prompt).not.toContain('research appendix');
+        expect(prompt).toContain('blobs');
+        expect(prompt).toContain(correction);
+      }
+      expect(runtime.store.events(runtime.store.topic('a').id)[0]?.content).toContain('research appendix');
+    } finally { await runtime.close(); }
+  });
+
+  it('deduplicates only confirmed deliveries on the matching thread across restarts', async () => {
+    const dir = root();
+    let runtime = new WorkerMemoryRuntime(dir, 'test-agent', 'tenant');
+    try {
+      runtime.store.ingest('a', { origin: 'message:1', kind: 'message', actor: 'human', content: 'initial request' });
+      const first = await runtime.prepare('a', { nativeThread: true, excludeOrigins: ['message:1'] });
+      runtime.store.ingest('a', { origin: 'message:2', kind: 'message', actor: 'human', content: 'passive correction' });
+      runtime.store.ingest('a', { origin: 'bot-result:r', kind: 'bot-result', actor: 'agent', content: 'old reply' });
+      first.confirm!('thread-a', ['bot-result:r']);
+      await runtime.close();
+      runtime = new WorkerMemoryRuntime(dir, 'test-agent', 'tenant');
+      const next = await runtime.prepare('a', { nativeThread: true });
+      const delta = next.onResume!('thread-a');
+      expect(delta).toContain('passive correction');
+      expect(delta).not.toMatch(/initial request|old reply/);
+      expect(next.onResume!('thread-b')).toContain('initial request');
+      const retry = await runtime.prepare('a', { nativeThread: true });
+      expect(retry.onResume!('thread-a')).toContain('passive correction');
+      expect(runtime.store.historyPage(next.binding).records[0]?.content).toBe('initial request');
+    } finally { await runtime.close(); }
+  });
+});

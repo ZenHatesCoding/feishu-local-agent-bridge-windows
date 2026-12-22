@@ -76,7 +76,10 @@ describe('topic message quote handling', () => {
   it('resumes only the matching Codex SDK topic after a different thread runs', async () => {
     vi.stubEnv('LARK_CODEX_SDK_PYTHON', 'python');
     vi.stubEnv('LARK_CODEX_SDK_ENTRY', 'run.py');
+    vi.stubEnv('LARK_MEMORY_ENABLED', '1');
     const h = await createHarness({ agentKind: 'codex' });
+    vi.stubEnv('LARK_MEMORY_ROOT', join(h.tmp.root, 'sdk-memory'));
+    vi.stubEnv('LARK_COLLAB_NODE_LEDGER_ROOT', join(h.tmp.root, 'journal'));
     const sessionCatalog = new SessionCatalog(join(h.tmp.profile, 'catalog.json'));
     await sessionCatalog.load();
     const ids = ['native-a', 'native-b', 'native-a'];
@@ -93,6 +96,8 @@ describe('topic message quote handling', () => {
       await waitFor(() => h.agent.runOptions.length === i + 1, 2500);
     }
     expect(h.agent.runOptions.map(o => o.threadId)).toEqual([undefined, undefined, 'native-a']);
+    expect(h.agent.runOptions[2]?.prompt).toContain('continue 2');
+    expect(h.agent.runOptions[2]?.prompt).not.toMatch(/continue [01]|bot-result:/);
   });
 
   it('records quiet ordinary-group messages in the Hub before a later mention, without waking on observations', async () => {

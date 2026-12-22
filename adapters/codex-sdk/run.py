@@ -67,6 +67,8 @@ def run(req):
     if req.get("model"):
         options["model"] = req["model"]
     config = CodexConfig(codex_bin=binary, cwd=os.getcwd(), config_overrides=(
+        "model_auto_compact_token_limit=" + str(int(os.getenv("LARK_CODEX_AUTO_COMPACT_TOKENS", "96000"))),
+        "tool_output_token_limit=" + str(int(os.getenv("LARK_CODEX_TOOL_OUTPUT_TOKENS", "4096"))),
         'shell_environment_policy.inherit="all"',
         'shell_environment_policy.set.CODEX_CLI_PATH=' + json.dumps(binary, ensure_ascii=False),
     ))

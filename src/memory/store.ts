@@ -26,6 +26,7 @@ export class MemoryStore {
     this.db = openMemoryDatabase(this.path);
     try { chmodSync(this.path, 0o600); } catch { /* Windows ACLs are inherited. */ }
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS delivered(topic TEXT NOT NULL, thread_key TEXT NOT NULL, origin TEXT NOT NULL, PRIMARY KEY(topic,thread_key,origin));
       CREATE TABLE IF NOT EXISTS schema_info(version INTEGER NOT NULL);
       INSERT INTO schema_info SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM schema_info);
       CREATE TABLE IF NOT EXISTS topics(id TEXT PRIMARY KEY,scope TEXT UNIQUE NOT NULL,next_seq INTEGER NOT NULL DEFAULT 1,revision INTEGER NOT NULL DEFAULT 0,state_through INTEGER NOT NULL DEFAULT 0,items TEXT NOT NULL DEFAULT '[]',last_error TEXT, retry_at INTEGER NOT NULL DEFAULT 0);
@@ -111,6 +112,36 @@ export class MemoryStore {
     return this.db.prepare(`SELECT * FROM events WHERE topic=? AND seq<=? AND seq>? ${humanOnly ? "AND actor='human'" : ''} ORDER BY seq DESC LIMIT ?`)
       .all(topic, through, after, Math.min(Math.max(limit, 1), 200)).map(decodeEvent).reverse();
   }
+  // This is a prompt projection only. The journal and explicit reads stay lossless.
+  forPrompt(event: MemoryEvent): MemoryEvent {
+    if (event.actor !== 'agent' || !['bot-result', 'message'].includes(event.kind)) return event;
+    const fragment = (event.data as { fragment?: { sha256: string } } | undefined)?.fragment;
+    if (!fragment && memoryCost(event.content) < 2048) return event;
+    const digest = fragment?.sha256 ?? hash(event.content);
+    if (!/^[0-9a-f]{64}$/.test(digest)) return event;
+    const path = join(this.root, 'blobs', digest);
+    if (!fragment) {
+      mkdirSync(join(this.root, 'blobs'), { recursive: true });
+      try { writeFileSync(path, event.content, { mode: 0o600, flag: 'wx' }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    }
+    return { ...event, data: undefined, content: JSON.stringify({ document: path, source: event.origin.replace(/:part:\d+$/, '') }) };
+  }
+
+  rememberDelivered(binding: MemoryBinding, threadId: string, origins: string[]): void {
+    this.validateBinding(binding);
+    const put = this.db.prepare('INSERT OR IGNORE INTO delivered(topic,thread_key,origin) VALUES(?,?,?)');
+    const key = hash(threadId);
+    this.transaction(() => {
+      for (const origin of origins) put.run(binding.topic, key, origin);
+    });
+  }
+
+  alreadyDelivered(topic: string, threadId: string, origin: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM delivered WHERE topic=? AND thread_key=? AND origin IN (?,?)')
+      .get(topic, hash(threadId), origin, 'all:' + origin.replace(/:part:\d+$/, ''));
+  }
+
   private index(topic: string, id: string, text: string): void {
     this.db.prepare('INSERT INTO search_index(topic,id,text) VALUES(?,?,?)').run(topic, id, indexText(text));
   }
@@ -286,7 +317,8 @@ export class MemoryStore {
       if (events.length) {
         let cost = memoryCost({ currentItems: topic.items, records: [] }) + 100;
         let recordCost = 0;
-        for (const event of events) {
+        for (const raw of events) {
+          const event = this.forPrompt(raw);
           if (cost + memoryCost(event) > this.limits.chunk) break;
           // Small source batches leave room for a useful answer within one
           // bounded model call. A large indivisible record is still kept whole.
@@ -331,7 +363,8 @@ export class MemoryStore {
       let remaining = Math.min(1500, this.limits.chunk - memoryCost({ currentItems: topic.items, records }) - 100);
       for (const id of new Set(topic.items.flatMap(item => item.sourceRefs))) {
         if (sources.includes(id)) continue;
-        const evidence = this.inspect(topicId, id);
+        const source = this.inspect(topicId, id);
+        const evidence = id.startsWith('evt_') ? this.forPrompt(source as MemoryEvent) : source;
         const cost = memoryCost(evidence);
         if (cost > remaining) continue;
         referencedEvidence.push(evidence); remaining -= cost;

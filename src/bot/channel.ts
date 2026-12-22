@@ -898,13 +898,14 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
       return;
     }
   }
-  const prompt = (memoryPrepared ? `${memoryPrepared.prompt}\n\n` : '') + buildPrompt(
+  const currentPrompt = buildPrompt(
     batch,
     attachments,
     quotes,
     channel.botIdentity,
     collaborationRun?.promptContext,
   );
+  const prompt = (memoryPrepared ? `${memoryPrepared.prompt}\n\n` : '') + currentPrompt;
   log.info('prompt', 'built', { promptChars: prompt.length, quotes: quotes.length });
 
   // For topic groups: thread the reply so it lands in the same topic as the
@@ -950,6 +951,8 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
     now: Date.now(),
     stopGraceMs: getAgentStopGraceMs(controls.cfg),
     freshContext: firstMsg.chatType !== 'p2p' && !nativeCodex,
+    promptOnResume: memoryPrepared?.onResume
+      ? id => memoryPrepared!.onResume!(id) + '\n\n' + currentPrompt : undefined,
     env: collaborationRun || memoryPrepared ? {
       ...memoryPrepared?.env,
       ...(collaborationRun ? {
@@ -1021,7 +1024,9 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
   } else {
     log.info('session', 'fresh', { cwd });
   }
+  let nativeThreadId: string | undefined;
   const recordSession = (evt: AgentEvent): void => {
+    if (nativeCodex && evt.type === 'system' && evt.threadId) nativeThreadId = evt.threadId;
     recordRunSessionEvent({
       scopeId: scope,
       sessions,
@@ -1481,6 +1486,12 @@ async function runAgentBatch(deps: RunBatchDeps): Promise<void> {
         ),
       );
       ownerMention = (await recordCollaborationResult(collaborationFinalState))?.ownerMention;
+      if (nativeThreadId && collaborationFinalState.terminal === 'done' && !handle.inputUpdateFailed) {
+        try {
+          memoryPrepared?.confirm?.(nativeThreadId, [`bot-result:${execution.runId}`,
+            ...Array.from(acceptedInputs.keys(), id => `message:${id}`)]);
+        } catch { log.warn('memory', 'delivery-checkpoint-skipped', { scope }); }
+      }
     }
     if (replyMode === 'text' && collaborationFinalState) {
       await sendFinalReply({
