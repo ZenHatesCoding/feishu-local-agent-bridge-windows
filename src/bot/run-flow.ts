@@ -36,6 +36,7 @@ export interface StartRunFlowInput {
   stopGraceMs?: number;
   /** Start from the supplied prompt instead of restoring a long native session. */
   freshContext?: boolean;
+  promptOnResume?: (threadId: string) => string;
   env?: NodeJS.ProcessEnv;
   observability?: {
     profile: string;
@@ -143,7 +144,7 @@ export async function startRunFlow(input: StartRunFlowInput): Promise<StartRunFl
   try {
     execution = await input.executor.submit({
       scopeId: input.scopeId,
-      policy,
+      policy: threadId && input.promptOnResume ? { ...policy, prompt: input.promptOnResume(threadId) } : policy,
       sessionId,
       threadId,
       images:
